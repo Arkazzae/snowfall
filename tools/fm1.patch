@@ -1,0 +1,121 @@
+--- a/app/audio_output.c
++++ b/app/audio_output.c
+@@ -1,4 +1,5 @@
+ /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
+ #include "audio_output.h"
++#include "snowfall/panel.h"
+ #include "fm1_engine_control.h"
+ #include "fm1_audio_io.h"
+@@ -20,4 +21,5 @@
+ {
+     if (!output) return;
++    snow_render(output);
+     unsigned target = fm1_engine_output_level();
+     if (target > 127U) target = 127U;
+--- a/app/midi_router.c
++++ b/app/midi_router.c
+@@ -1,4 +1,5 @@
+ /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
+ #include "instrument.h"
++#include "snowfall/panel.h"
+ #include "fm1_engine_control.h"
+ #include <string.h>
+@@ -322,5 +323,5 @@
+     unsigned clock = m[0] == 0xf8 || m[0] == 0xfa || m[0] == 0xfb || m[0] == 0xfc || m[0] == 0xf2;
+     if (clock && !groove_midi_clock_accept(source, m[0])) return;
+-    (void)fm1_midi_post(m, n);
++    snow_midi(m, n);
+     if (m[0] == 0xff) enqueue(2, 0, (config.flags | config.thru) & 7U, 0xff, 0, 0);
+     if (((config.thru >> 3) & 3U) == source && m[0] != 0xff && (m[0] < 0xf0 || clock)) {
+--- a/app/project.c
++++ b/app/project.c
+@@ -512,5 +512,8 @@
+ void groove_project_name(char name[13])
+ {
+-    memcpy(name, project_name, 12);
++    extern const char *snow_project(void);
++    const char *title = snow_project();
++    memset(name, ' ', 12); name[12] = 0;
++    memcpy(name, title, strlen(title));
+     name[12] = 0;
+ }
+@@ -615,54 +618,16 @@
+ int groove_project_import(const uint8_t *bytes, unsigned length)
+ {
+-    /* Optional trailing tuning block; without it the tables become zero. */
+-    unsigned tuned = length == GROOVE_PROJECT_TUNED_BYTES;
+-    struct tuning_block block;
+-    if (tuned) {
+-        if (!bytes)
+-            return GROOVE_PROJECT_INVALID;
+-        memcpy(&block, bytes + GROOVE_PROJECT_BYTES, sizeof block);
+-        if (block.magic != TUNING_MAGIC || block.crc != block_crc(&block) ||
+-            !tuning_tables_valid(block.t))
+-            return GROOVE_PROJECT_INVALID;
+-        length = GROOVE_PROJECT_BYTES;
+-    }
+-    if (!bytes || (length != sizeof record.project && length != GROOVE_PROJECT_LEGACY_BYTES))
+-        return GROOVE_PROJECT_INVALID;
+-    memmove(&record.project, bytes, length);
+-    if (length == GROOVE_PROJECT_LEGACY_BYTES) {
+-        if (record.project.sequence.version != 3) return GROOVE_PROJECT_INVALID;
+-        record.project.sequence.version = 4;
+-        groove_project_arp_defaults(&record.project);
+-    }
+-    if (!groove_project_valid(&record.project))
+-        return GROOVE_PROJECT_INVALID;
+-    int r = apply_edit(&record.project, 0x83000U);
+-    if (!r) {
+-        if (tuned && groove_tuning_apply)
+-            (void)groove_arrangement_tuning_apply(block.t);
+-        else
+-            tuning_zero();
+-        groove_project_touch();
+-    }
+-    return r;
++    /* The 48-bar bank does not fit the standard 64-step FM1 file.
++       Never export an unrelated stock arrangement as Snowfall. */
++    (void)bytes; (void)length;
++    return GROOVE_PROJECT_INVALID;
+ }
+ /* Appends the tuning block when capacity holds it; zero tables without the hook. */
+ int groove_project_export(uint8_t *bytes, unsigned capacity)
+ {
+-    if (!bytes || capacity < sizeof record.project)
+-        return GROOVE_PROJECT_INVALID;
+-    int r = groove_arrangement_capture(&record.project);
+-    if (r)
+-        return r;
+-    memcpy(bytes, &record.project, sizeof record.project);
+-    struct tuning_block block;
+-    if (capacity >= GROOVE_PROJECT_TUNED_BYTES) {
+-        if (!groove_tuning_capture || groove_arrangement_tuning_capture(block.t))
+-            memset(block.t, 0, sizeof block.t);
+-        block.magic = TUNING_MAGIC;
+-        block.crc = block_crc(&block);
+-        memcpy(bytes + sizeof record.project, &block, sizeof block);
+-    }
+-    return 0;
++    /* The 48-bar bank does not fit the standard 64-step FM1 file.
++       Never export an unrelated stock arrangement as Snowfall. */
++    (void)bytes; (void)capacity;
++    return GROOVE_PROJECT_INVALID;
+ }
+ int groove_factory_load(unsigned index)
+--- a/web/engine/sound.c
++++ b/web/engine/sound.c
+@@ -1053,5 +1053,6 @@
+ void fm1_web_midi(const uint8_t *message, size_t bytes)
+ {
+-    midi(message, bytes);
++    extern void snow_midi(const uint8_t *, size_t);
++    snow_midi(message, bytes);
+ }
+ static FM1_DSP_CODE inline int32_t track_gain(unsigned track)
+@@ -1287,4 +1288,6 @@
+     view->mono = tracks[track].controls.mono;
+     groove_sequence_view(track, step, view);
++    extern void snow_view(unsigned, struct groove_view *);
++    snow_view(track, view);
+ }
+ __attribute__((cold, minsize)) void groove_mix_toggle(unsigned track, int solo)
