@@ -1,16 +1,38 @@
 # Snowfall
 
-A four-track ambient synth and sequencer for the M-VAVE FM-1.
+Custom firmware that turns the [M-VAVE FM-1](https://www.m-vave.com/product?id=fm-1) into a four-track ambient synth and sequencer: bells, chords, a sub bass and drums, with tape wobble, echo and a lot of reverb. Don't let the name fool you: it sounds warm, soft and a little nostalgic. More blanket than blizzard.
 
-Soft bells drift over hazy chords and a deep, steady bass. It feels like walking home through fresh snow on the street where you grew up.
-
-**[Play Snowfall in your browser](https://snowfall-fm1-demo.vercel.app/)** · [Download firmware](https://github.com/Arkazzae/snowfall/releases/download/v0.1.0-alpha.1/Snowfall.fwsc)
+**[Play it in your browser](https://snowfall-fm1-demo.vercel.app/)** · [Download firmware](https://github.com/Arkazzae/snowfall/releases/download/v0.1.0-alpha.1/Snowfall.fwsc)
 
 ![Adjusting Air, unmuting Dust and switching to Motif on the FM-1](assets/snowfall.gif)
 
+## What's in the box
+
+Four tracks:
+
+- **Felt** plays the bells.
+- **Veil** plays the chords. One key, one whole chord.
+- **Sub** is the bass. Mono, and two octaves below whatever you press.
+- **Dust** is the drums: kick, snare and hat.
+
+Five scenes on the **PRESETS** knob:
+
+| Scene | What it is |
+| --- | --- |
+| **Snowfall** | The whole piece. 48 bars at 95 BPM, and it plays itself. |
+| **Motif** | Its main theme as an 8-bar loop |
+| **Hush** | Slow and sparse, 76 BPM |
+| **Blue hour** | Faster, with drums, 108 BPM |
+| **Blank** | Empty. Your turn. |
+
+Dust starts muted in the first three. Hold **SEL** and tap the fourth white key to bring it in. The white keys are the lower row of 16.
+
 ## Install on the FM-1
 
-**Experimental firmware.** Tested in emulation only. Installing Snowfall replaces your current firmware and may erase saved data.
+> [!WARNING]
+> **Experimental firmware.** Tested in emulation only. Installing Snowfall replaces your current firmware and may erase saved data.
+
+Not feeling brave? The [browser version](https://snowfall-fm1-demo.vercel.app/) needs no flashing at all.
 
 1. Back up your projects, samples and sounds. Get **M-UPGRADE** and a copy of the stock FM-1 firmware from [M-VAVE](https://www.m-vave.com/product?id=fm-1).
 2. Download [Snowfall.fwsc](https://github.com/Arkazzae/snowfall/releases/download/v0.1.0-alpha.1/Snowfall.fwsc) from the [experimental release](https://github.com/Arkazzae/snowfall/releases/tag/v0.1.0-alpha.1).
@@ -19,35 +41,44 @@ Soft bells drift over hazy chords and a deep, steady bass. It feels like walking
 
 ## Play
 
-Press **PLAY** to start. In the browser, you can also press **Space**. Turn **PRESETS** to choose **Snowfall** for the full arrangement, **Motif** for an eight-bar loop or **Blank** to start your own sequence. During playback, the next scene starts on the first beat of the next bar.
+Press **PLAY** and let it run. In the browser, **Space** starts it too. Then start poking at things:
 
-| Control | Tap | Hold |
-| --- | --- | --- |
-| **FX** | Freeze or release the reverb | Turn K1–K4 for Air, Comp, Space and Width |
-| **SEL** | Mute or unmute the track selected with **SELECT** | Turn K1–K4 for levels or tap white keys 1–4 to mute individual tracks |
+| Control | What it does |
+| --- | --- |
+| **PRESETS** | Picks a scene. While playing, the switch waits for the next bar. |
+| **SELECT** | Picks the track the keys play |
+| **FX** | Tap to freeze the reverb, tap again to let it go. Hold and turn K1–K4 for Air, Comp, Space and Width. |
+| **SEL** | Tap to mute the selected track. Hold and turn K1–K4 for levels, or tap white keys 1–4 to mute tracks. |
 
 In the browser, Shift-click a button to hold it. Click again to release.
 
 <details>
-<summary>More controls</summary>
+<summary>Every other knob and button, plus MIDI</summary>
 
-**Felt** plays the bells, **Veil** holds the chords, and **Sub** keeps the bass in mono. Hold **SEL** and tap the fourth white key to bring in **Dust** on drums.
-
-**Air** controls the overtones above the chords. **Comp** blends in the compressed high frequencies of the reverb. The dry keys and bass bypass it.
-
-| Panel control | Action |
+| Control | What it does |
 | --- | --- |
-| ALGORITHM | Set tempo |
-| HOME, then K1–K4 | Tone, drift, echo, space |
-| ENV, then K1–K4 | Levels for Felt, Veil, Sub and Dust |
-| GLO, then K1–K4 | Tuning, transpose, decay, stereo width |
-| LFO / ARP | Toggle pitch drift / toggle extra accents |
-| REC | Record onto a sixteenth-note grid |
-| SEQ | Toggle steps with the 16 white keys. OCT −/+ changes bars. |
-| Hold EDIT for 0.85 s | Clear the current bar on the selected track |
-| SAVE | Save the bank after playback and the reverb tail stop |
+| **ALGORITHM** | Tempo, 50–160 BPM |
+| **OCT −/+** | Moves the keys up or down, two octaves at most |
+| **LFO** | Tape wobble on or off. Drift sets how seasick it gets. |
+| **ARP** | Extra Felt notes on or off |
+| **REC** | Records what you play onto a sixteenth-note grid |
+| **SEQ** | Step view. The 16 white keys are the 16 steps of a bar, and **OCT −/+** changes the bar. |
+| Hold **EDIT** for 0.85 s | Clears the current bar on the selected track |
+| **SAVE** | Saves the bank. Stop playback and let the reverb tail fade first. |
 
-HOME, ENV and GLO select a page. Use the instrument panel to edit and save. The stock Workbench project editor and `.fm1` files use a different format.
+K1–K4 follow the page you're on:
+
+| Page | K1 | K2 | K3 | K4 |
+| --- | --- | --- | --- | --- |
+| **HOME** | Tone | Drift | Echo | Space |
+| **ENV** | Felt level | Veil level | Sub level | Dust level |
+| **GLO** | Cents | Shift | Tail | Width |
+
+Cents is fine tuning (±50), Shift transposes (±12 semitones) and Tail is how long the notes ring. **Air** controls the overtones above the chords. **Comp** blends in the compressed high frequencies of the reverb. The dry keys and bass bypass it.
+
+**MIDI works too.** Notes play the selected track, CC 20–23 are Tone, Drift, Echo and Space, CC 120 or 123 is all notes off, and Program Change 0–4 picks a scene.
+
+**No `.fm1` files.** Edit and save on the instrument panel. The stock Workbench project editor and `.fm1` files use a different format, so import and export are disabled.
 
 </details>
 
