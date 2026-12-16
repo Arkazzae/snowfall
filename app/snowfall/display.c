@@ -55,9 +55,9 @@ static void pixel(int x, int y, uint16_t c) {
     band[y - startY][x] = c;
 }
 static void rect(int x, int y, int w, int h, uint16_t c) {
-  int last = limit(y + h - startY, 0, 16);
+  int last = limit(y + h - startY, 0, 16), end = limit(x + w, 0, W);
   for (int j = limit(y - startY, 0, 16); j < last; j++)
-    for (int k = x; k < x + w; k++)
+    for (int k = limit(x, 0, W); k < end; k++)
       band[j][k] = c;
 }
 static void line(int x, int y, int ex, int ey, uint16_t c) {

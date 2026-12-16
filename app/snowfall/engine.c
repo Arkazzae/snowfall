@@ -18,8 +18,9 @@ typedef struct {
   uint8_t id, track, note, vel;
 } Hit;
 static volatile Hit queue[64];
-static volatile uint32_t wr, rd, reset;
-void panic(void) { reset = 1; }
+// Control writes wr and resets, audio writes rd. One writer per index.
+static volatile uint32_t wr, rd, resets;
+void panic(void) { resets++; }
 void trigger(int source, int tr, int note, int vel) {
   if (wr - rd >= 64) {
     panic();
@@ -30,6 +31,7 @@ void trigger(int source, int tr, int note, int vel) {
   e->track = tr;
   e->note = note;
   e->vel = vel;
+  fence();
   wr++;
 }
 static AUDIO inline int q(int a, int b) { return (a * b) >> 15; }
@@ -238,6 +240,8 @@ static AUDIO void transport(int event) {
     running = 1;
     break;
   case CLOCK_STOP:
+    // A scene queued while the stop was pending must not launch on next play.
+    queued = -1;
     running = 0;
     playhead = substep = sounding = 0;
     for (int t = 0; t < 3; t++)
@@ -702,23 +706,31 @@ static AUDIO void read_scene(void) {
 FM1_AUDIO_CODE void snow_render(int32_t *out) {
   const uint32_t frames = FM1_BLOCK_FRAMES;
   _Static_assert(FM1_BLOCK_FRAMES % 2 == 0, "Stereo interpolator needs an even frame count");
-  for (unsigned j = 0; j < FM1_BLOCK_WORDS; j++)
-    out[j] = 0;
   // Six-point half-sample interpolation suppresses the high-frequency
   // mirror of the lead without adding delay between the channels.
   static int hist[2][6];
   int curL = 0, curR = 0;
-  if (!ready)
+  if (!ready) {
+    // Volatile stores keep the compiler from calling memset, which lives in
+    // Flash. The render loop below writes every word, so it needs no clear.
+    volatile int32_t *silence = out;
+    for (unsigned j = 0; j < FM1_BLOCK_WORDS; j++)
+      silence[j] = 0;
     return;
+  }
   read_scene();
-  if (reset) {
+  static uint32_t resetsSeen;
+  uint32_t reset = resets;
+  if (reset != resetsSeen) {
+    resetsSeen = reset;
     rd = wr;
-    reset = 0;
     for (int j = 0; j < POLY; j++)
       v[j].off = 1;
   }
   while (rd != wr) {
+    fence();
     Hit h = queue[rd & 63];
+    fence();
     rd++;
     hit(h.id, h.track, h.note, h.vel);
   }

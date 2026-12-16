@@ -119,6 +119,43 @@ run(
 )
 report = run("objdump", "-h", elf)
 print(report, flush=True)
+
+
+def audio_stays_in_ram():
+    """Flash erases stall code and data fetched from Flash. The emulator can't
+    see that, so walk everything snow_render calls and reject Flash addresses."""
+    size, start = re.search(r"\s\.text\s+([0-9a-f]+)\s+([0-9a-f]+)", report).groups()
+    low, high = int(start, 16), int(start, 16) + int(size, 16)
+    # Key functions by address: static names such as release repeat across files.
+    code, names, body = {}, {}, None
+    for line in run("objdump", "-d", "-j", ".ram0_data", elf).splitlines():
+        header = re.fullmatch(r"([A-Za-z_][\w.]*):", line)
+        if header:
+            body, name = [], header[1]
+        elif body is not None:
+            if not body and re.match(r"\s*[0-9a-f]+:", line):
+                start = int(line.split(":")[0], 16)
+                code[start], names[start] = body, name
+            body.append(line)
+    root = [a for a, n in names.items() if n == "snow_render"]
+    seen, todo, bad = set(), list(root), []
+    while todo:
+        at = todo.pop()
+        if at in seen:
+            continue
+        seen.add(at)
+        for line in code.get(at, []):
+            for target, address in re.findall(r"<([\w.]+)(?:\+0x[0-9A-Fa-f]+)? : ([0-9a-f]+) >", line):
+                if low <= int(address, 16) < high:
+                    bad.append(f"{names[at]} -> {target}")
+                elif "call" in line and int(address, 16) in code:
+                    todo.append(int(address, 16))
+    if not root or bad:
+        raise SystemExit("Audio code reaches Flash: " + ", ".join(sorted(set(bad))))
+    print("Audio RAM check:", len(seen), "functions", flush=True)
+
+
+audio_stays_in_ram()
 linkmap = (out / "firmware.map").read_text()
 heap = int(re.search(r"0x([0-9a-fA-F]+)[ \t]+_MALLOC_SIZE\s*=", linkmap)[1], 16)
 

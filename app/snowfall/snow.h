@@ -29,14 +29,27 @@ extern const char *notice;
 extern int noticeValue;
 extern uint32_t noticeEnd;
 #define scene (bank.s[bank.preset])
-static inline volatile int8_t *setting(unsigned s, int p) {
+// Audio code runs from RAM while Flash is erased. Its helpers must inline.
+static inline __attribute__((always_inline)) volatile int8_t *setting(unsigned s, int p) {
   return p < PARAMS ? &bank.s[s].p[p] : &bank.fx[s][p - PARAMS];
 }
 int knob_index(int k);
 _Static_assert(sizeof(Bank) <= SETTINGS_MAX, "Bank too large");
 static inline __attribute__((always_inline)) int steps(void) { return bank.preset == 0 ? SONG : STEPS; }
 static inline __attribute__((always_inline)) volatile uint8_t *cell(volatile Scene *s, int t, int i) {
+  // Only the song owns the extension. The audio interrupt can switch scenes
+  // under a step index computed for the song, so wrap it into the 8-bar scene.
+  if (i >= STEPS && s != &bank.s[0])
+    i &= STEPS - 1;
   return i < STEPS ? &s->step[t][i] : &bank.extension[t][i - STEPS];
+}
+// Publish a ring entry before its index, as the SDK's own queues do.
+static inline __attribute__((always_inline)) void fence(void) {
+#if defined(FM1_OPEN_WEB) || defined(FM1_HOST_TEST)
+  __asm__ volatile("" ::: "memory");
+#else
+  __asm__ volatile("csync" ::: "memory");
+#endif
 }
 static inline __attribute__((always_inline)) int limit(int a, int lo, int hi) {
   return a < lo ? lo : a > hi ? hi : a;

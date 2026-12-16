@@ -6,16 +6,19 @@
 
 struct fm1_controls panel_now, panel_before;
 static volatile uint8_t input[64][3];
-static volatile unsigned in_write, in_read, overrun;
+/* The routing task writes in_write and the two counters, the control task
+   writes in_read and the seen copies. A shared flag could lose a reset. */
+static volatile unsigned in_write, in_read, lost, resets;
+static unsigned lost_seen, resets_seen;
 void snow_midi(const uint8_t *m, size_t n) {
   if (!n || !m)
     return;
   if (m[0] == 255) {
-    overrun = 2;
+    ++resets;
     return;
   }
   if (in_write - in_read == 64) {
-    overrun = 1;
+    ++lost;
     return;
   }
   if (n < 2 || m[0] >= 240)
@@ -24,25 +27,30 @@ void snow_midi(const uint8_t *m, size_t n) {
   dst[0] = m[0];
   dst[1] = m[1] & 127;
   dst[2] = n > 2 ? m[2] & 127 : 0;
+  fence();
   ++in_write;
 }
 int midi_read(uint8_t *s, uint8_t *d, uint8_t *v) {
-  if (overrun) {
-    if (overrun == 2) {
+  unsigned reset = resets, dropped = lost;
+  if (reset != resets_seen || dropped != lost_seen) {
+    if (reset != resets_seen) {
       clock_stop();
       rec = frozen = 0;
     }
+    resets_seen = reset;
+    lost_seen = dropped;
     in_read = in_write;
-    overrun = 0;
     panic();
     return 0;
   }
   if (in_read == in_write)
     return 0;
+  fence();
   const volatile uint8_t *src = input[in_read & 63];
   *s = src[0];
   *d = src[1];
   *v = src[2];
+  fence();
   ++in_read;
   return 1;
 }
@@ -51,7 +59,9 @@ void groove_screen_init(void) {
   memset(&panel_now, 0, sizeof panel_now);
   fm1_controls_init();
   fm1_screen_init();
-  in_read = in_write = overrun = 0;
+  in_read = in_write;
+  lost_seen = lost;
+  resets_seen = resets;
   setup();
 }
 void groove_screen_control(void) {
