@@ -1,8 +1,8 @@
-# Snowfall
+<h1><img src="assets/banner.png" alt="Snowfall"></h1>
 
 Custom firmware that turns the [M-VAVE FM-1](https://www.m-vave.com/product?id=fm-1) into a four-track ambient synth and sequencer: bells, chords, a sub bass and drums, with tape wobble, echo and a lot of reverb. Don't let the name fool you: it sounds warm, soft and a little nostalgic. More blanket than blizzard.
 
-**[Play it in your browser](https://snowfall-fm1-demo.vercel.app/)** · [Download firmware](https://github.com/Arkazzae/snowfall/releases/download/v0.1.0-alpha.1/Snowfall.fwsc)
+**[Play it in your browser](https://snowfall-fm1-demo.vercel.app/)** · [Download firmware](https://github.com/Arkazzae/snowfall/releases/download/v0.1.0-alpha.2/Snowfall.fwsc)
 
 ![Adjusting Air, unmuting Dust and switching to Motif on the FM-1](assets/snowfall.gif)
 
@@ -35,7 +35,7 @@ Dust starts muted in the first three. Hold **SEL** and tap the fourth white key 
 Not feeling brave? The [browser version](https://snowfall-fm1-demo.vercel.app/) needs no flashing at all.
 
 1. Back up your projects, samples and sounds. Get **M-UPGRADE** and a copy of the stock FM-1 firmware from [M-VAVE](https://www.m-vave.com/product?id=fm-1).
-2. Download [Snowfall.fwsc](https://github.com/Arkazzae/snowfall/releases/download/v0.1.0-alpha.1/Snowfall.fwsc) from the [experimental release](https://github.com/Arkazzae/snowfall/releases/tag/v0.1.0-alpha.1).
+2. Download [Snowfall.fwsc](https://github.com/Arkazzae/snowfall/releases/download/v0.1.0-alpha.2/Snowfall.fwsc) from the [experimental release](https://github.com/Arkazzae/snowfall/releases/tag/v0.1.0-alpha.2).
 3. Connect the FM-1 to your computer with a USB data cable. Close other MIDI apps and open **M-UPGRADE**.
 4. Select `Snowfall.fwsc` and follow the prompts. Keep the FM-1 powered and connected until the update finishes.
 
@@ -101,6 +101,8 @@ python3 build.py
 ```
 
 Both builds write `build/Snowfall.fwsc`. The release uses the Linux toolchain.
+
+The pictures in `assets/` are drawn from the firmware's own screen. Run `python3 tools/brand.py` to redraw them.
 
 ### Tests
 
