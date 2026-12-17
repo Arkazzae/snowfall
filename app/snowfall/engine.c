@@ -39,6 +39,9 @@ static AUDIO inline int clip(int v) { return limit(v, -32767, 32767); }
 static int16_t table[5][2048];
 static AUDIO inline int wave(int t, uint32_t ph) { return table[t][ph >> 21]; }
 static uint32_t ticks, flutter, wow;
+// wow only moves in control(), once every 32 samples. Its lookups are cached
+// there instead of repeated in every sample.
+static int wowSine, shimmerL, shimmerR, fdnWave[4];
 static int level[4], gain[4], tone, drift, decay, width, room, echo, cents, trans, tape, hold;
 static int air, parallel = 24576;
 static AUDIO int mix(int a, int b, int amt) { return a + q(b - a, amt); }
@@ -261,7 +264,12 @@ static AUDIO void transport(int event) {
 static AUDIO void control(void) {
   wow += 3800000u;
   flutter += 30900000u;
-  int bend = tape ? q(wave(0, wow) + wave(0, flutter) / 5, drift * 5) : 0;
+  wowSine = wave(0, wow);
+  shimmerL = wave(0, wow * 2u + 1200000000u);
+  shimmerR = wave(0, wow * 3u);
+  for (unsigned j = 1; j < 8; j += 2)
+    fdnWave[j / 2] = wave(0, wow * (j + 1) + j * 734799312u);
+  int bend = tape ? q(wowSine + wave(0, flutter) / 5, drift * 5) : 0;
   for (int t = 0; t < 4; t++)
     level[t] += (gain[t] - level[t]) / 3;
   for (int j = 0; j < POLY; j++) {
@@ -403,17 +411,32 @@ static AUDIO void voices(int *left, int *right, int *bass) {
     l += z + side;
     r += z - side;
   }
+  static const int notes[4] FM1_AUDIO_DATA = {65, 67, 69, 76};
   // Warm lower octave of the pad. Its slow, wide bloom sits above the
   // mono bass and remains independently controllable on the Veil channel.
   static uint32_t bloomL, bloomR;
   static int bloom;
+  // The pitch tables only change with the chord, Shift or Cents.
+  static int tunedTrans = -999, tunedCents = -999, tunedChord = -1;
+  static uint32_t bloomInc, cloudInc[4];
+  if (trans != tunedTrans || cents != tunedCents) {
+    tunedTrans = trans;
+    tunedCents = cents;
+    tunedChord = -1;
+    for (int k = 0; k < 4; k++)
+      cloudInc[k] = hz(notes[k]);
+  }
   if ((ticks & 31) == 1) {
     int active = running && bank.preset < 2 && !intro && (bank.preset || playhead < 44 * 16);
     int target = active ? level[VEIL] / 9 : 0;
     bloom += (target - bloom) / (active ? 48 : 25);
   }
   if (bloom > 48) {
-    uint32_t mid = hz(limit(chord, 50, 64));
+    if (chord != tunedChord) {
+      tunedChord = chord;
+      bloomInc = hz(limit(chord, 50, 64));
+    }
+    uint32_t mid = bloomInc;
     bloomL += mid - (mid >> 9);
     bloomR += mid + (mid >> 9);
     l += q(wave(0, bloomL), bloom);
@@ -434,7 +457,6 @@ static AUDIO void voices(int *left, int *right, int *bass) {
   // oscillators gets its own slow, filtered noise envelope in each channel.
   static int mist[2][4], airGain;
   static uint32_t cloud[4];
-  static const int notes[4] FM1_AUDIO_DATA = {65, 67, 69, 76};
   if ((ticks & 31u) == 1u) {
     int target = running && (bank.preset || playhead < 44 * 16) ? level[VEIL] * air / 50 : 0;
     airGain += (target - airGain) / 41;
@@ -446,7 +468,7 @@ static AUDIO void voices(int *left, int *right, int *bass) {
   }
   if (airGain > 64)
     for (int k = 0; k < 4; k++) {
-      uint32_t ph = cloud[k] += hz(notes[k]);
+      uint32_t ph = cloud[k] += cloudInc[k];
       int vol = q(airGain, k == 3 ? 12300 : k == 1 ? 11200 : 15100);
       l += q(q(wave(0, ph), mist[0][k]), vol);
       r += q(q(wave(0, ph + 1073741824u), mist[1][k]), vol);
@@ -469,7 +491,7 @@ static AUDIO void voices(int *left, int *right, int *bass) {
     int common = ((airL - smoothL) + (airR - smoothR)) / 2;
     int wide = ((airL - smoothL) - (airR - smoothR)) / 2;
     lowSide += (wide - lowSide) / 4;
-    int lift = (intro ? 2240 : 2510) + wave(0, wow) / 155;
+    int lift = (intro ? 2240 : 2510) + wowSine / 155;
     int diffuse = q(wide - lowSide, q(airGain, lift)) + q(wide - lastWide, q(airGain, intro ? 470 : 810));
     lastWide = wide;
     int centre = q(common, airGain / 54);
@@ -577,8 +599,8 @@ static AUDIO void process(int *left, int *right) {
     control();
   int l, r, b;
   voices(&l, &r, &b);
-  int u = shimmer(0, l, wave(0, wow * 2u + 1200000000u));
-  int w = shimmer(1, r, wave(0, wow * 3u));
+  int u = shimmer(0, l, shimmerL);
+  int w = shimmer(1, r, shimmerR);
   ep = (ep + 1) & 1023;
   l = (l * 3) / 4 + q(w, drift * 196);
   r = (r * 3) / 4 + q(u, drift * 196);
@@ -611,7 +633,7 @@ static AUDIO void process(int *left, int *right) {
   for (int j = 0; j < 8; j++) {
     int read = tank[start[j] + pos[j]];
     if ((j & 1) && !hold && drift) {
-      int frac = (wave(0, wow * (j + 1) + j * 734799312u) + 32768) * drift / 1600;
+      int frac = (fdnWave[j / 2] + 32768) * drift / 1600;
       int ix = pos[j] + (frac >> 8);
       if (ix >= length[j])
         ix -= length[j];

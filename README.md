@@ -65,6 +65,7 @@ In the browser, Shift-click a button to hold it. Click again to release.
 | **SEQ** | Step view. The 16 white keys are the 16 steps of a bar, and **OCT −/+** changes the bar. |
 | Hold **EDIT** for 0.85 s | Clears the current bar on the selected track |
 | **SAVE** | Saves the bank. Stop playback and let the reverb tail fade first. |
+| Hold **SEL**, press **HOME** | Shows the longest audio interrupt since boot as a percentage of one audio block (around 87 is the limit). The browser shows the overrun count instead. **Audio overload** pops up by itself whenever blocks are dropped. |
 
 K1–K4 follow the page you're on:
 

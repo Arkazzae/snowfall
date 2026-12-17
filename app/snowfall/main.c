@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
 #include "score.h"
 #include "snow.h"
+#ifndef FM1_OPEN_WEB
+#include "fm1_device.h"
+#endif
 
 #define VERSION 0x534E0102u
 volatile Bank bank;
@@ -121,6 +124,38 @@ static void show(const char *s, int v) {
   noticeValue = v;
   noticeEnd = millis() + 1150;
 }
+// The audio interrupt counts blocks it could not deliver in time. Compare
+// against a baseline so only new overruns since boot or Save are reported.
+static struct fm1_audio_stats audioSeen;
+static uint32_t audioCheckAt;
+static void audio_baseline(void) {
+  fm1_audio_stats_read(&audioSeen);
+  audioCheckAt = millis();
+}
+static void audio_check(uint32_t now) {
+  if (now - audioCheckAt < 500)
+    return;
+  struct fm1_audio_stats s;
+  fm1_audio_stats_read(&s);
+  unsigned lost = s.overruns - audioSeen.overruns;
+  audioSeen = s;
+  audioCheckAt = now;
+  if (lost)
+    show("Audio overload", lost > 999 ? 999 : (int)lost);
+}
+// Longest audio interrupt since boot, stock engine included, as a share of
+// one 128-frame block. Above about 87 percent the block misses the DMA.
+static void audio_report(void) {
+#ifndef FM1_OPEN_WEB
+  // FM1_AUDIO_HARDWARE_RATE in app/board/fm1_audio.h.
+  uint64_t block = (uint64_t)fm1_device_clock() * FM1_BLOCK_FRAMES / 44118u;
+  if (block) {
+    show("Audio peak", (int)(audioSeen.peak_ticks * 100ull / block));
+    return;
+  }
+#endif
+  show("Overruns", (int)audioSeen.overruns);
+}
 static void live(int source, int note, int velocity) {
   int value = track == DUST ? (1 << ((note + 1) % 3)) : note;
   trigger(source, track, value, velocity);
@@ -168,6 +203,7 @@ void setup(void) {
   panic();
   engineInit();
   displayInit();
+  audio_baseline();
   ready = 1;
 }
 void loop(void) {
@@ -213,8 +249,12 @@ void loop(void) {
     show("Tempo", scene.bpm);
   }
   if (button_pressed(BTN_HOME)) {
-    page = grid = 0;
-    notice = 0;
+    if (button_held(BTN_SEL))
+      audio_report();
+    else {
+      page = grid = 0;
+      notice = 0;
+    }
   }
   if (button_pressed(BTN_ENV)) {
     page = page == 1 ? 0 : 1;
@@ -287,8 +327,11 @@ void loop(void) {
   if (button_pressed(BTN_SAVE)) {
     if (running || keys() || frozen || meter > 3)
       show(running ? "Stop to save" : "Wait for silence", -999);
-    else
+    else {
       show(settings_save((const void *)&bank, sizeof bank) ? "Save failed" : "Bank saved", -999);
+      // Writing Flash suspends audio. Don't count that pause as an overload.
+      audio_baseline();
+    }
   }
   for (int k = 0; k < KEY_COUNT; k++) {
     if (key_pressed(k)) {
@@ -345,5 +388,6 @@ void loop(void) {
   led_button(BTN_SEL, (scene.mute >> track & 1) || button_held(BTN_SEL));
   led_button(BTN_ARP, scene.arp);
   led_button(BTN_LFO, scene.tape);
+  audio_check(now);
   draw(millis());
 }
