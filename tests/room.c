@@ -7,6 +7,7 @@
 
 volatile Bank bank;
 volatile int ready, frozen, track;
+int rec;
 int sine(uint32_t p) { return (int)(32767.0 * sin(p * (6.283185307179586 / 4294967296.0))); }
 
 static double probe(double hz, int amplitude, int rightLevel, double *rightGain) {

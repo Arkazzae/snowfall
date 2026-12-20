@@ -8,24 +8,29 @@ Custom firmware that turns the [M-VAVE FM-1](https://www.m-vave.com/product?id=f
 
 ## What's in the box
 
-Four tracks:
+Snowfall has four tracks.
 
 - **Felt** plays the bells.
 - **Veil** plays the chords. One key, one whole chord.
 - **Sub** is the bass. Mono, and two octaves below whatever you press.
 - **Dust** is the drums: kick, snare and hat.
 
-Five scenes on the **PRESETS** knob:
+In **Distant**, K1–K4 control **Keys**, **Pad**, **Bass** and **High** on the **ENV** page. Pad plays one note per key. High plays the upper melody.
+
+Turn **PRESETS** to choose one of six scenes. The alpha.3 release and hosted demo still have five. To play Distant, build the firmware from this branch.
 
 | Scene | What it is |
 | --- | --- |
 | **Snowfall** | The whole piece. 48 bars at 95 BPM, and it plays itself. |
-| **Motif** | Its main theme as an 8-bar loop |
+| **Distant** | 32 bars at 76 BPM. Plays once by default. Press **ARP** to loop. |
+| **Motif** | Snowfall’s main theme as an 8-bar loop |
 | **Hush** | Slow and sparse, 76 BPM |
 | **Blue hour** | Faster, with drums, 108 BPM |
 | **Blank** | Empty. Your turn. |
 
-Dust starts muted in the first three. Hold **SEL** and tap the fourth white key to bring it in. The white keys are the lower row of 16.
+Dust starts muted in Snowfall, Motif and Hush. Hold **SEL** and tap the fourth white key to bring it in. The white keys are the lower row of 16.
+
+Existing banks keep their scenes and settings. Saving with this build adds Distant to the bank. Older versions cannot read the expanded bank.
 
 ## Install on the FM-1
 
@@ -35,7 +40,7 @@ Dust starts muted in the first three. Hold **SEL** and tap the fourth white key 
 Not feeling brave? The [browser version](https://snowfall-fm1-demo.vercel.app/) needs no flashing at all.
 
 1. Back up your projects, samples and sounds. Get **M-UPGRADE** and a copy of the stock FM-1 firmware from [M-VAVE](https://www.m-vave.com/product?id=fm-1).
-2. Download [Snowfall.fwsc](https://github.com/Arkazzae/snowfall/releases/download/v0.1.0-alpha.3/Snowfall.fwsc) from the [experimental release](https://github.com/Arkazzae/snowfall/releases/tag/v0.1.0-alpha.3).
+2. For all six scenes, use `build/Snowfall.fwsc` from the **Build from source** section below. For the five original scenes, download [Snowfall.fwsc](https://github.com/Arkazzae/snowfall/releases/download/v0.1.0-alpha.3/Snowfall.fwsc) from the [experimental release](https://github.com/Arkazzae/snowfall/releases/tag/v0.1.0-alpha.3).
 3. Connect the FM-1 to your computer with a USB data cable. Close other MIDI apps and open **M-UPGRADE**.
 4. Select `Snowfall.fwsc` and follow the prompts. Keep the FM-1 powered and connected until the update finishes.
 
@@ -60,7 +65,7 @@ In the browser, Shift-click a button to hold it. Click again to release.
 | **ALGORITHM** | Tempo, 50–160 BPM |
 | **OCT −/+** | Moves the keys up or down, two octaves at most |
 | **LFO** | Tape wobble on or off. Drift sets how seasick it gets. |
-| **ARP** | Extra Felt notes on or off |
+| **ARP** | Toggles looping in Distant and extra Felt notes in the other scenes |
 | **REC** | Records what you play onto a sixteenth-note grid |
 | **SEQ** | Step view. The 16 white keys are the 16 steps of a bar, and **OCT −/+** changes the bar. |
 | Hold **EDIT** for 0.85 s | Clears the current bar on the selected track |
@@ -75,9 +80,13 @@ K1–K4 follow the page you're on:
 | **ENV** | Felt level | Veil level | Sub level | Dust level |
 | **GLO** | Cents | Shift | Tail | Width |
 
-Cents is fine tuning (±50), Shift transposes (±12 semitones) and Tail is how long the notes ring. **Air** controls the overtones above the chords. **Comp** blends in the compressed high frequencies of the reverb. The dry keys and bass bypass it.
+Cents is fine tuning (±50), Shift transposes (±12 semitones) and Tail is how long the notes ring.
 
-**MIDI works too.** Notes play the selected track, CC 20–23 are Tone, Drift, Echo and Space, CC 120 or 123 is all notes off, and Program Change 0–4 picks a scene.
+In Snowfall, **Air** controls the overtones above the chords. **Comp** blends in the compressed high frequencies of the reverb. The dry keys and bass bypass it.
+
+In Distant, **Air** adds a soft texture to the reverb. **Comp** controls a stereo compressor on the whole mix. The bass has less influence on the compressor so sustained low notes leave room for the melody.
+
+**MIDI works too.** Notes play the selected track, CC 20–23 are Tone, Drift, Echo and Space, CC 120 or 123 is all notes off, and Program Change 0–5 follows the order above. Distant uses 1, moving Motif through Blank up one number.
 
 **No `.fm1` files.** Edit and save on the instrument panel. The stock Workbench project editor and `.fm1` files use a different format, so import and export are disabled.
 
@@ -103,7 +112,7 @@ python3 build.py
 
 Both builds write `build/Snowfall.fwsc`. The release uses the Linux toolchain.
 
-The pictures in `assets/` are drawn from the firmware's own screen. Run `python3 tools/brand.py` to redraw them.
+To redraw the artwork in `assets/`, run `python3 tools/brand.py` with a C11 compiler installed. It checks that the landscape matches the firmware before drawing the artwork.
 
 ### Tests
 
@@ -114,3 +123,5 @@ Run `python3 build.py test` with PowerShell 7, Node.js, a C11 compiler and [WASI
 ## License
 
 [GPLv3 with the FM1 SDK linking exception](LICENSE.md). The binary SDK and bundled components have [separate terms](THIRD_PARTY.md).
+
+Distant by øneheart and liminalyx. Rights to the music remain with its authors.

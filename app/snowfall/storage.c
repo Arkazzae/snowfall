@@ -18,7 +18,7 @@ static uint32_t update_crc(uint32_t v, const uint8_t *p, size_t n) {
 static Header slots[2];
 static int latest = -1;
 static int bank_size(size_t size) {
-  return size == sizeof(Bank) || size == offsetof(Bank, fx);
+  return size == sizeof(Bank) || size == offsetof(Bank, distant) || size == offsetof(Bank, fx);
 }
 int settings_load(void *dst, size_t bytes) {
   latest = -1;

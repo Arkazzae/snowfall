@@ -62,7 +62,7 @@ def firmware(tree):
 def test(tree):
     shutil.copyfile(ROOT / "tests/preview.ps1", tree / "tools/preview.ps1")
     subprocess.run(["pwsh", "-NoProfile", "-File", "tools/preview.ps1"], cwd=tree, check=True)
-    for name in ("check.mjs", "panel.mjs"):
+    for name in ("scenes.mjs", "check.mjs", "panel.mjs", "audio.mjs"):
         subprocess.run(["node", ROOT / "tests" / name], cwd=tree, check=True)
     exe = tree / ("room-test.exe" if os.name == "nt" else "room-test")
     subprocess.run(

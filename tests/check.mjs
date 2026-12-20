@@ -64,7 +64,7 @@ const midi = create()
 new Uint8Array(midi.x.memory.buffer, midi.x.sim_file(), 3).set([0x90, 69, 100])
 assert.equal(midi.x.sim_midi(3), 0)
 assert(peak(midi.render(150)) > 0.02)
-assert.equal(midi.x.sim_preset(4), 0)
+assert.equal(midi.x.sim_preset(5), 0)
 midi.tap(11)
 assert.equal(midi.state()[1], 1)
 midi.x.sim_control(1, 0, 1)
@@ -79,7 +79,7 @@ console.log(
 // Isolate Sub with panel mutes, check actual samples across F -> G -> D.
 // Any signal in the stereo effects returns would show up in the difference.
 const solo = create()
-assert.equal(solo.x.sim_preset(1), 0)
+assert.equal(solo.x.sim_preset(2), 0)
 solo.tap(3)
 solo.x.sim_control(2, 0, 1)
 solo.tap(3)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
 #include "score.h"
 #include "snow.h"
+#include <stddef.h>
 #ifndef FM1_OPEN_WEB
 #include "fm1_device.h"
 #endif
@@ -14,7 +15,7 @@ const char *notice;
 int noticeValue;
 uint32_t noticeEnd;
 const char *const tracks[] = {"Felt", "Veil", "Sub", "Dust"};
-const char *const names[] = {"Snowfall", "Motif", "Hush", "Blue hour", "Blank"};
+const char *const names[] = {"Snowfall", "Motif", "Hush", "Blue hour", "Blank", "Distant"};
 const char *const params[] = {"Tone", "Drift", "Echo", "Space", "Felt", "Veil", "Sub",
                               "Dust", "Cents", "Shift", "Tail", "Width", "Air", "Comp"};
 static const int lows[FX_END] = {0, 0, 0, 0, 0, 0, 0, 0, -50, -12, 0, 0, 0, 0};
@@ -28,18 +29,45 @@ int knob_index(int k) {
 }
 
 static void default_fx(void) {
-  for (int s = 0; s < SCENES; s++) {
+  for (int s = 0; s < BASE_SCENES; s++) {
     *setting(s, AIR) = s < 2 ? 50 : 0;
     *setting(s, COMP) = 75;
   }
 }
 
+static const int8_t blank[PARAMS] = {43, 32, 31, 69, 76, 59, 68, 60, 0, 0, 60, 78};
+static uint8_t highNote = 81;
+uint8_t last_value(int t) {
+  return t == DUST && bank.preset == DISTANT ? highNote : lastNote[t];
+}
+const char *track_label(int t) {
+  static const char *const labels[] = {"Keys", "Pad", "Bass", "High"};
+  return bank.preset == DISTANT ? labels[t] : tracks[t];
+}
+const char *knob_label(int p) {
+  return p >= MIX1 && p <= MIX4 ? track_label(p - MIX1) : params[p];
+}
+
+static void init_distant(void) {
+  const int8_t controls[PARAMS] = {43, 26, 82, 62, 92, 81, 93, 92, 30, 0, 44, 88};
+  for (int p = 0; p < PARAMS; p++)
+    bank.distant.p[p] = controls[p];
+  bank.distant.bpm = 76;
+  bank.distant.mute = bank.distant.arp = 0;
+  bank.distant.tape = 1;
+  *setting(DISTANT, AIR) = 52;
+  *setting(DISTANT, COMP) = 35;
+  for (int t = 0; t < TRACKS; t++)
+    for (int i = 0; i < DISTANT_STEPS; i++)
+      *cell(&bank.distant, t, i) = 0;
+  distant_fill();
+}
+
 static void factory(void) {
-  static const int8_t settings[SCENES][PARAMS] = {{37, 52, 49, 80, 88, 52, 80, 56, 48, 0, 49, 72},
-                                                  {37, 52, 49, 80, 88, 52, 80, 56, 48, 0, 49, 72},
-                                                  {22, 70, 62, 92, 76, 68, 61, 44, 0, -2, 92, 96},
-                                                  {61, 38, 46, 61, 78, 53, 72, 69, 0, 2, 56, 72},
-                                                  {43, 32, 31, 69, 76, 59, 68, 60, 0, 0, 60, 78}};
+  static const int8_t settings[][PARAMS] = {{37, 52, 49, 80, 88, 52, 80, 56, 48, 0, 49, 72},
+                                           {37, 52, 49, 80, 88, 52, 80, 56, 48, 0, 49, 72},
+                                           {22, 70, 62, 92, 76, 68, 61, 44, 0, -2, 92, 96},
+                                           {61, 38, 46, 61, 78, 53, 72, 69, 0, 2, 56, 72}};
   static const uint8_t tempo[] = {95, 95, 76, 108, 95};
   static const uint8_t otherRoots[2][8] = {{50, 46, 53, 48, 50, 46, 55, 48},
                                            {46, 48, 50, 53, 46, 48, 53, 55}};
@@ -63,11 +91,12 @@ static void factory(void) {
   static const uint8_t at[2][5] = {{1, 4, 7, 10, 13}, {0, 3, 6, 10, 12}};
   bank.version = VERSION;
   default_fx();
+  init_distant();
   bank.preset = 0;
-  for (int s = 0; s < SCENES; s++) {
+  for (int s = 0; s < BASE_SCENES; s++) {
     volatile Scene *a = &bank.s[s];
     for (int p = 0; p < PARAMS; p++)
-      a->p[p] = settings[s][p];
+      a->p[p] = s == 4 ? blank[p] : settings[s][p];
     a->bpm = tempo[s];
     a->mute = s < 3 ? 8 : 0;
     a->tape = 1;
@@ -106,15 +135,15 @@ static int valid(void) {
   if (bank.version != VERSION || bank.preset >= SCENES)
     return 0;
   for (int s = 0; s < SCENES; s++) {
-    volatile Scene *a = &bank.s[s];
+    volatile Scene *a = scene_at(s);
     if (a->bpm < 50 || a->bpm > 160 || a->mute > 15 || a->tape > 1 || a->arp > 1)
       return 0;
     for (int p = 0; p < FX_END; p++)
       if (*setting(s, p) < lows[p] || *setting(s, p) > highs[p])
         return 0;
     for (int t = 0; t < TRACKS; t++)
-      for (int j = 0; j < (s ? STEPS : SONG); j++)
-        if (*cell(a, t, j) > (t == DUST ? 7 : 127))
+      for (int j = 0; j < scene_steps(s); j++)
+        if (*cell(a, t, j) > (t == DUST && s != DISTANT ? 7 : 127))
           return 0;
   }
   return 1;
@@ -157,28 +186,31 @@ static void audio_report(void) {
   show("Overruns", (int)audioSeen.overruns);
 }
 static void live(int source, int note, int velocity) {
-  int value = track == DUST ? (1 << ((note + 1) % 3)) : note;
+  int value = track == DUST && bank.preset != DISTANT ? (1 << ((note + 1) % 3)) : note;
   trigger(source, track, value, velocity);
   if (!velocity)
     return;
-  lastNote[track] = value;
+  if (track == DUST && bank.preset == DISTANT)
+    highNote = value;
+  else
+    lastNote[track] = value;
   if (rec && running) {
     int step = (playhead + (substep >= 3)) % steps();
     volatile uint8_t *slot = cell(&scene, track, step);
-    *slot = track == DUST ? (*slot | value) : value;
+    *slot = track == DUST && bank.preset != DISTANT ? (*slot | value) : value;
   }
 }
 static void parameter(int p, int value) {
   volatile int8_t *dst = setting(bank.preset, p);
   *dst = limit(value, lows[p], highs[p]);
-  show(params[p], *dst);
+  show(knob_label(p), *dst);
 }
 static void mute_track(int t) {
   scene.mute ^= 1 << t;
   show(scene.mute >> t & 1 ? "Muted" : "On", t + 1);
 }
 void preset(int target) {
-  target = (target % SCENES + SCENES) % SCENES;
+  target = scene_id((target % SCENES + SCENES) % SCENES);
   if (running) {
     queued = target == (int)bank.preset ? -1 : target;
     return;
@@ -192,9 +224,11 @@ void preset(int target) {
 }
 void setup(void) {
   int bytes = settings_load((void *)&bank, sizeof bank);
-  if (bytes > 0 && bytes < (int)sizeof bank)
+  if (bytes == (int)offsetof(Bank, fx))
     default_fx();
-  if (bytes < 0 || !valid())
+  if (bytes > 0 && bytes < (int)sizeof bank)
+    init_distant();
+  if (bytes <= 0 || (bytes < (int)sizeof bank && bank.preset >= BASE_SCENES) || !valid())
     factory();
   clock_tempo(scene.bpm * 100u);
   page = track = rec = octave = frozen = bar = grid = 0;
@@ -237,11 +271,11 @@ void loop(void) {
   int n;
   if ((n = encoder(ENC_PRESETS))) {
     int next = queued;
-    preset((next < 0 ? (int)bank.preset : next) + n);
+    preset((int)scene_position(next < 0 ? bank.preset : (unsigned)next) + n);
   }
   if ((n = encoder(ENC_SELECT))) {
     track = (track + n) & 3;
-    show(tracks[track], -999);
+    show(track_label(track), -999);
   }
   if ((n = encoder(ENC_ALGORITHM))) {
     scene.bpm = limit(scene.bpm + n, 50, 160);
@@ -293,7 +327,7 @@ void loop(void) {
   }
   if (button_pressed(BTN_ARP)) {
     scene.arp ^= 1;
-    show(scene.arp ? "Arp on" : "Arp off", -999);
+    show(bank.preset == DISTANT ? (scene.arp ? "Loop on" : "Loop off") : (scene.arp ? "Arp on" : "Arp off"), -999);
   }
   if (button_pressed(BTN_SEQ)) {
     grid ^= 1;
@@ -340,7 +374,7 @@ void loop(void) {
         mute_track(ix);
       } else if (grid && ix >= 0) {
         volatile uint8_t *slot = cell(&scene, track, bar * 16 + ix);
-        *slot = track == DUST ? (*slot ^ lastNote[track]) : (*slot ? 0 : lastNote[track]);
+        *slot = track == DUST && bank.preset != DISTANT ? (*slot ^ last_value(track)) : (*slot ? 0 : last_value(track));
         if (*slot && !running)
           trigger(k, track, *slot, 96);
       } else
@@ -377,7 +411,7 @@ void loop(void) {
     else if (grid)
       led_key(k, ix >= 0 && (!!*cell(&scene, track, b * 16 + ix) ^ (running && playhead == b * 16 + ix)));
     else
-      led_key(k, key_held(k) || (running && track != DUST && sounding == KEY_FIRST_NOTE + k + 12 * octave));
+      led_key(k, key_held(k) || (running && (track != DUST || bank.preset == DISTANT) && sounding == KEY_FIRST_NOTE + k + 12 * octave));
   }
   led_button(BTN_PLAY, running);
   led_button(BTN_REC, rec);

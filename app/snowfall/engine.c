@@ -35,9 +35,25 @@ void trigger(int source, int tr, int note, int vel) {
   wr++;
 }
 static AUDIO inline int q(int a, int b) { return (a * b) >> 15; }
+static AUDIO inline int wide_q(int x, int y) { return (int)(((int64_t)x * y) >> 15); }
 static AUDIO inline int clip(int v) { return limit(v, -32767, 32767); }
-static int16_t table[5][2048];
-static AUDIO inline int wave(int t, uint32_t ph) { return table[t][ph >> 21]; }
+// The fine sine contains the original coarse values at even indices.
+// Evaluate both pad mixtures directly: identical integer harmonics and
+// rounding, with no duplicate tables in the device's startup heap budget.
+enum Wave { SINE, LOW, STRIKE, FINE };
+// One zero guard sample at the end of the sine cycle for interpolation.
+static int16_t table[3][2049];
+static AUDIO inline int wave(enum Wave t, uint32_t ph) {
+  unsigned i = ph >> 21;
+  return t == SINE ? table[0][i & ~1u] : table[t == FINE ? 0 : t][i];
+}
+static AUDIO inline int padTone(uint32_t p, int bright) {
+  p &= 0xffe00000u;
+  int a = wave(SINE, p), b = wave(SINE, 2u*p);
+  int c = wave(SINE, 3u*p), d = wave(SINE, 4u*p);
+  if (!bright) return (a*100 + b*24 + c*7 - d*3) / 125;
+  return (a*100 + b*50 + c*30 + d*22 + wave(SINE, 5u*p)*13 + wave(SINE, 6u*p)*7) / 165;
+}
 static uint32_t ticks, flutter, wow;
 // wow only moves in control(), once every 32 samples. Its lookups are cached
 // there instead of repeated in every sample.
@@ -66,31 +82,54 @@ void engineInit(void) {
   for (unsigned i = 0; i < 2048; i++) {
     uint32_t p = i << 21;
     int a = sine(p), b = sine(2 * p), c = sine(3 * p), d = sine(4 * p), e = sine(5 * p);
-    table[0][i] = a;
+    // Fill odd addresses too, leaving the original oscillators unchanged.
+    table[0][i] = i & 1 ? (a + sine(p + (1u << 21))) / 2 : a;
     // Odd partials of the struck keys, pre-emphasized before the output filter.
-    table[4][i] = (b * 24 - c * 65 + d * 17 + e * 54 - sine(7 * p) * 26 + sine(9 * p) * 16) / 184;
-    table[1][i] = (a * 100 + b * 24 + c * 7 - d * 3) / 125;
+    table[STRIKE][i] = (b * 24 - c * 65 + d * 17 + e * 54 - sine(7 * p) * 26 + sine(9 * p) * 16) / 184;
     // A soft missing fundamental: the strongest partials are harmonics two and three.
-    table[2][i] = clip((a * 24 + b * 119 - c * 110 - d * 62 + e * 53 + sine(6 * p) * 24 - sine(7 * p) * 13 +
+    table[LOW][i] = clip((a * 24 + b * 119 - c * 110 - d * 62 + e * 53 + sine(6 * p) * 24 - sine(7 * p) * 13 +
                         sine(8 * p) * 6 + sine(9 * p) * 4 - sine(10 * p) * 3) /
                        273);
-    table[3][i] = (a * 100 + b * 50 + c * 30 + d * 22 + e * 13 + sine(6 * p) * 7) / 165;
   }
 }
 typedef struct {
   uint32_t ph, ph2, inc, delta, age, strike, rim;
   int env, peak, pan, off, id, kind, pitch, remaining, accent;
+  int shape, smoothGain, spread, lift, glide, event, contour;
+  int directMid, directSide, spreadTail, gainTarget, centrePad;
+  // The maximum signed gain is 128 * 135, including interpolation.
+  int16_t partial[7][4];
 } Voice;
-enum { POLY = 16, AUTO = 200 };
+enum { POLY = 24, AUTO = 200 };
 static Voice v[POLY];
 static int kick, hiss, snap, noise1, noise2;
+static int distantWidth, distantFade, distance, shimmerGain, earlyWidth;
+static int roomEntry, bassSide, bloomDepth, haze, coda;
+static int darkM, darkS, bottomS, detail;
+static int frontM, frontS, returnLP;
+enum { VOICE_FRAMES = 32 };
+typedef struct { int mid, side, directMid, directSide, sub, edge; } MixFrame;
+static MixFrame frames[VOICE_FRAMES];
+static int voiceFramesReady;
+static uint32_t roomSeed = 0x49c53ec7u;
+static inline __attribute__((always_inline)) int breeze(void) {
+  roomSeed ^= roomSeed << 13;
+  roomSeed ^= roomSeed >> 17;
+  roomSeed ^= roomSeed << 5;
+  return (int)(roomSeed >> 16) - 32768;
+}
+static AUDIO inline int cleanWave(uint32_t p) {
+  unsigned i = p >> 21;
+  int y = table[0][i];
+  return y + (((table[0][i+1] - y) * (int)((p >> 9) & 4095)) >> 12);
+}
 static uint32_t thump;
 static AUDIO void release(int id) {
   for (int j = 0; j < POLY; j++)
     if (v[j].id == id)
       v[j].off = 1;
 }
-static AUDIO void add(int id, int kind, int note, int vel, int pan) {
+static AUDIO Voice *add(int id, int kind, int note, int vel, int pan) {
   int best = 0, cost = 1000000;
   for (int j = 0; j < POLY; j++) {
     Voice *a = &v[j];
@@ -128,16 +167,112 @@ static AUDIO void add(int id, int kind, int note, int vel, int pan) {
     if (a->accent)
       a->peak = a->peak * (note > 76 ? 136 : 108) / 100;
   }
+  if (bank.preset == DISTANT) {
+    a->accent = 0;
+    a->gainTarget = a->smoothGain = a->lift = a->spread = a->glide = 0;
+    a->event = a->shape = -1;
+    a->centrePad = 0;
+    a->contour = 128;
+    int peak = kind == SUB ? 23500 :
+               kind == VEIL ? (note >= 83 ? 7100 : note == 69 ? (playhead >= 256 ? 10750 : 8900) : 12500) :
+               note == 71 ? 17900 : note < 64 ? 15200 : note < 70 ? 17000 :
+               note >= 86 ? 18400 : note > 74 ? 15400 : 16800;
+    // A longer body on the two sustained voices, shorter decay in the low plucks.
+    if (kind != VEIL && kind != SUB) {
+      if (note == 59 || note == 62) peak = note == 59 ? 18100 : 19350;
+      if (note == 64) peak = 19800;
+      if (note == 60) peak = playhead < 120 ? 14200 : playhead < 360 ? 14900 : 17700;
+      if (note == 67) peak = playhead < 256 ? 15700 : 17800;
+      if (note == 71) peak = playhead >= 376 ? 17000 : 19100;
+      if (note == 74) peak = playhead >= 365 && playhead < 448 ? 21000 : 19100;
+      if (note == 77) peak = 11900;
+      if (note == 78) peak = playhead < 446 ? 18900 : 16500;
+      if (note == 79) peak = 19500;
+      if (note == 81) peak = 16000;
+      if (kind == DUST && note < 86) peak += 1600;
+      if (note >= 86) peak = playhead < 448 ? 17700 : 18100;
+      if (note == 76 && playhead >= 256 && playhead < 480) peak = 19000;
+      if (note == 71) peak = peak * (playhead >= 365 && playhead < 448 ? 101 : 90) / 100;
+      if (note == 81 && playhead >= 126 && playhead < 380) peak = 16900;
+    }
+    if (kind == VEIL && note == 69 && playhead >= 380) peak = 14900;
+    if (kind == VEIL && note == 64 && playhead >= 376) peak = 14600;
+    if (kind == DUST && note < 86 && playhead >= 126 && playhead < 448)
+      peak = peak * (playhead >= 352 ? 120 : 113) / 100;
+    if (kind == FELT && playhead >= 340 && playhead < 480) {
+      if (note == 64 || note == 78) peak = peak * 119 / 100;
+      if (note == 74 || note == 76) peak = peak * 112 / 100;
+    }
+    if (kind == VEIL && note == 57) peak = 19700;
+    if (kind == VEIL && playhead >= 384 && note < 82) peak += 1950;
+    if (kind == VEIL && note == 64 && playhead < 376) peak = 14500;
+    if (kind == VEIL && note == 85) peak = 9450;
+    if (kind == DUST && note == 86 && playhead < 360) peak = 13700;
+    if (kind == FELT && note < 50) peak = 19200;
+    if (kind == VEIL && (note == 67 || note == 72)) peak = 11000;
+    if (kind == VEIL && note == 69 && playhead < 380) peak = peak * 106 / 100;
+    a->peak = peak * vel / 110 * vel / 110;
+  }
   a->strike = a->rim = 0;
   a->ph = kind == VEIL ? random32() : 0;
   a->ph2 = kind == SUB ? 19000000u : kind == FELT ? (random32() >> 3) : random32();
   a->inc = hz(note);
   a->delta = a->inc;
+  if (bank.preset == DISTANT) {
+    // Events can arrive between two control ticks. Their envelope is still
+    // silent until the next tick, but phase must advance in the meantime.
+    unsigned skip = (0u - ticks) & (VOICE_FRAMES - 1);
+    a->ph += skip * a->inc;
+    if (kind != SUB) a->ph2 += skip * a->inc;
+  }
   if (id == AUTO && bank.preset < 2) {
     int row = playhead / 16 + (bank.preset ? 8 : 0);
     if (row < 48)
       a->remaining = gate[row][(playhead & 15) / 2] * 3;
   }
+  return a;
+}
+#include "distant.inc"
+static inline __attribute__((always_inline)) int key_value(const DistantEvent *e) {
+  return e->note + (e->layer == SUB ? 24 : 0);
+}
+void distant_fill(void) {
+  for (int i = 0; i < DISTANT_STEPS; ++i) {
+    for (int j = distantIndex[i]; j < distantIndex[i+1]; ++j) {
+      const DistantEvent *e = &distantEvents[j];
+      volatile uint8_t *key = cell(&bank.distant, e->layer, i);
+      if (!*key) *key = key_value(e);
+    }
+  }
+}
+
+static AUDIO void distant_step(int i, int offset) {
+  int anchor[TRACKS] = {0,0,0,0};
+  for (int j = distantIndex[i]; j < distantIndex[i+1]; ++j) {
+    const DistantEvent *e = &distantEvents[j];
+    int tr = e->layer;
+    if (!anchor[tr]) anchor[tr] = key_value(e);
+    if (e->offset != offset || (bank.distant.mute >> tr & 1)) continue;
+    int key = *cell(&bank.distant, tr, i);
+    if (!key || key != anchor[tr]) continue;
+    Voice *a = add(AUTO+tr, tr, e->note, e->velocity, ((int)(random32() & 2047)-1024));
+    a->remaining = e->gate;
+    if (tr != SUB) a->event = j;
+    a->centrePad = tr == VEIL && e->note == 64 && e->velocity > 75;
+    if (tr == SUB && i >= 64 && i < 384) {
+      a->shape = i/16 - 4;
+      a->peak = 30400;
+    }
+  }
+  if (offset) return;
+  for (int tr = 0; tr < TRACKS; ++tr) {
+    int key = *cell(&bank.distant, tr, i);
+    if (!key || key == anchor[tr] || (bank.distant.mute >> tr & 1)) continue;
+    // User-edited steps replace the original stack, including its pickup.
+    Voice *a = add(AUTO+tr, tr, key - (tr == SUB ? 24 : 0), 100, 0);
+    a->remaining = tr == SUB || tr == VEIL ? 24 : 7;
+  }
+  sounding = *cell(&bank.distant, track, i);
 }
 static AUDIO int interval(int note, int index) {
   static const int maj[] FM1_AUDIO_DATA = {0, 7, 11, 16}, min[] FM1_AUDIO_DATA = {0, 7, 10, 15},
@@ -150,6 +285,10 @@ static AUDIO int interval(int note, int index) {
 static AUDIO void hit(int source, int tr, int note, int vel) {
   if (!vel) {
     release(source);
+    return;
+  }
+  if (bank.preset == DISTANT) {
+    add(source, tr, note - (tr == SUB ? 24 : 0), vel, 0);
     return;
   }
   if (tr == DUST) {
@@ -190,9 +329,20 @@ static AUDIO void tick(void) {
   // Commit before reading step zero. Keep the clock phase and wet tails alive.
   int next = queued;
   if ((playhead & 15) == 15 && next >= 0) {
-    for (int t = 0; t < 3; t++)
+    for (int t = 0; t < TRACKS; t++)
       release(AUTO + t);
     playhead = 0;
+    if (bank.preset == DISTANT || next == DISTANT) {
+      for (int j = 0; j < POLY; ++j) v[j].peak = 0;
+      distantWidth = distantFade = distance = shimmerGain = earlyWidth = bloomDepth = coda = haze = 0;
+      kick = hiss = snap = 0;
+      // The room in Distant is scaled down internally. Fade any pre-existing
+      // return across the handoff so the previous tail cannot jump in level.
+      roomEntry = meter > 2 ? 23500 : 0;
+      // Previous tone filter memories must not be replayed on re-entry.
+      darkM = darkS = bottomS = detail = returnLP = 0;
+      voiceFramesReady = 0;
+    }
     bank.preset = next;
     queued = -1;
     tempo24 = scene.bpm * 24u;
@@ -201,6 +351,10 @@ static AUDIO void tick(void) {
   } else
     playhead = (playhead + 1) % steps();
   volatile Scene *a = &scene;
+  if (bank.preset == DISTANT) {
+    distant_step(playhead, 0);
+    return;
+  }
   int cover = bank.preset < 2, row = (bank.preset == 1 ? 8 : 0) + playhead / 16;
   int i = (playhead % 16) / 2;
   if (bank.preset == 0 && (playhead == 0 || playhead == 44 * 16)) {
@@ -236,10 +390,13 @@ static AUDIO void tick(void) {
   sounding = *cell(a, track, playhead);
 }
 static AUDIO void transport(int event) {
+  static int first;
   switch (event) {
   case CLOCK_START:
     playhead = bank.preset == 1 ? 123 : steps() - 1;
     substep = 5;
+    first = 1;
+    distantWidth = distantFade = distance = shimmerGain = earlyWidth = bloomDepth = coda = haze = 0;
     running = 1;
     break;
   case CLOCK_STOP:
@@ -247,7 +404,7 @@ static AUDIO void transport(int event) {
     queued = -1;
     running = 0;
     playhead = substep = sounding = 0;
-    for (int t = 0; t < 3; t++)
+    for (int t = 0; t < TRACKS; t++)
       release(AUTO + t);
     break;
   case CLOCK_TICK:
@@ -256,20 +413,61 @@ static AUDIO void transport(int event) {
         v[j].off = 1;
     if (running && ++substep == 6) {
       substep = 0;
-      tick();
+      if (!first && bank.preset == DISTANT && playhead == DISTANT_STEPS-1 &&
+          queued < 0 && !bank.distant.arp && !rec) {
+        running = playhead = sounding = 0;
+        for (int t = 0; t < TRACKS; ++t) release(AUTO+t);
+      } else {
+        tick();
+      }
+      first = 0;
+    } else if (running && bank.preset == DISTANT && (substep == 1 || substep == 2 || substep == 4)) {
+      distant_step(playhead, substep);
     }
     break;
   }
 }
 static AUDIO void control(void) {
+  // Follow the measured shift from centre to sides, then back on the outro.
+  if (bank.preset == DISTANT) {
+    roomEntry -= roomEntry > 0 ? 1 + roomEntry/330 : 0;
+    if (running) {
+      int pos = 6 * playhead + substep;
+      earlyWidth += ((pos >= 384 && pos < 1152 ? 5600 : 0) - earlyWidth)/95;
+      int rise = limit((pos - 1440) * 55, 0, 32767);
+      int fall = limit((2904 - pos) * 385, 0, 32767);
+      int target = rise < fall ? rise : fall;
+      int full = limit((pos - 700) * 195, 0, 32767);
+      int ending = limit((pos - 2130) * 225, 0, 32767);
+      int open = limit((pos - 313) * 51, 0, 32767);
+      bloomDepth += ((full < fall ? full : fall) - bloomDepth) / 75;
+      coda += ((ending < fall ? ending : fall) - coda) / 43;
+      haze += ((open < fall ? open : fall) - haze) / 60;
+      distantWidth += (target - distantWidth) / 55;
+      distantFade += ((pos >= 2880 ? 4200 : 0) - distantFade) / 64;
+      int wet = limit((pos - 1950) * 92, 0, 32767);
+      distance += ((wet < fall ? wet : fall) - distance) / 32;
+      int rise2 = limit((pos - 1050) * 105, 0, 32767);
+      shimmerGain += ((rise2 < fall ? rise2 : fall) - shimmerGain) / 48;
+    } else {
+      distantWidth -= distantWidth / 80;
+      distantFade -= distantFade / 240;
+      earlyWidth -= earlyWidth / 140;
+      bloomDepth -= bloomDepth / 280;
+      coda -= coda / 260;
+      haze -= haze / 300;
+      distance -= distance / 140;
+      shimmerGain -= shimmerGain / 160;
+    }
+  }
   wow += 3800000u;
   flutter += 30900000u;
-  wowSine = wave(0, wow);
-  shimmerL = wave(0, wow * 2u + 1200000000u);
-  shimmerR = wave(0, wow * 3u);
+  wowSine = wave(SINE, wow);
+  shimmerL = wave(SINE, wow * 2u + 1200000000u);
+  shimmerR = wave(SINE, wow * 3u);
   for (unsigned j = 1; j < 8; j += 2)
-    fdnWave[j / 2] = wave(0, wow * (j + 1) + j * 734799312u);
-  int bend = tape ? q(wowSine + wave(0, flutter) / 5, drift * 5) : 0;
+    fdnWave[j / 2] = wave(SINE, wow * (j + 1) + j * 734799312u);
+  int bend = tape ? q(wowSine + wave(SINE, flutter) / 5, drift * 5) : 0;
   for (int t = 0; t < 4; t++)
     level[t] += (gain[t] - level[t]) / 3;
   for (int j = 0; j < POLY; j++) {
@@ -279,9 +477,85 @@ static AUDIO void control(void) {
     int k = a->kind;
     int attack = k == FELT ? (intro ? 10 : a->accent ? 4 : 11) : k == SUB ? 7 : 96;
     int age = a->age++;
+    if (bank.preset == DISTANT) {
+      a->inc = hz(a->pitch);
+      int pad = k == VEIL;
+      int slow = pad || a->pitch >= 86;
+      int expression = slow ? 117 : 46 + (bloomDepth >> 10);
+      expression += (shimmerGain >> 8) * (slow ? 1 : 0) + (distance >> 10);
+      a->lift = slow ? 1120 : 195 + (haze >> 7) + (distance >> 7);
+      a->spread = slow ? (a->pitch == 69 ? 9850 : a->pitch == 64 ? 4850 : 8300) : 1800 + (distance >> 3);
+      if (!slow && k != SUB) {
+        // Trim the sustained centre independently from the attack. Preserve
+        // the faster, wider key onset as the room takes over in the outro.
+        int head = limit(120 - age, 0, 76);
+        int tail = limit(age - 64, 0, 104);
+        a->spreadTail = a->pitch > 69 ? tail * 24 : 0;
+        a->directMid = head * (coda >> 9) - a->spreadTail;
+        a->directSide = head * (coda >> (k == DUST ? 11 : 9));
+      }
+      a->glide = (a->inc >> 15) * (slow ? drift*6 : drift*3);
+      int wobble = q(wave(FINE, wow * (slow ? 6u : 4u) + j * 957734821u), expression*drift/26);
+      int mod = k == SUB ? 0 : bend / 4 + wobble - drift / 2 + limit(9-age,0,9)*12;
+      if (pad && a->pitch == 64) mod = bend/6 + wobble/4 + 16;
+      a->delta = a->inc + (int)(a->inc >> 15)*mod;
+      attack = pad ? (a->pitch >= 83 ? 81 : (a->pitch == 69 || a->pitch == 57) ? 87 : a->centrePad ? 314 : 196) :
+               k == SUB ? 23 : a->pitch >= 86 ? 20 : 5 + distance / 14600;
+      if (a->off) {
+        int tail = pad ? 225 : k == SUB ? 16 : (slow ? 139 : 36) + decay;
+        a->env -= a->env/tail + 1;
+      } else if (age <= attack) {
+        a->env += (a->peak-a->env)/(attack+1-age);
+      } else if (k != SUB && !pad) {
+        a->env -= 1+a->env/((slow ? 190 : a->pitch == 71 ? 219 : a->pitch == 74 ? 159 : a->pitch < 69 ? 95 : 100)+decay*2);
+      }
+      if (a->env <= 0) {
+        a->peak = 0;
+        continue;
+      }
+      if (a->event >= 0) {
+        // Three expression values per attack, interpolated in the control loop.
+        const uint8_t *g = distantEvents[a->event].expression;
+        int pos = limit(age - 48, 0, 256);
+        if (pad) {
+          int gate = distantEvents[a->event].gate;
+          pos = limit((gate - a->remaining) * 256 / gate, 0, 256);
+        }
+        int part = pos > 128;
+        a->contour = g[part] + (((g[part+1]-g[part])*(pos - part*128)) >> 7);
+      }
+      // All of these factors change at the control rate. Only interpolate
+      // the resulting gain in the sample loop.
+      int target = (q(a->env,level[k])*a->contour) >> 7;
+      if (k != SUB && k != VEIL && a->pitch < 86) {
+        int accent = limit(102 - (int)a->age, 0, 76);
+        int lift = a->pitch < 69 ? -1540 : -1620;
+        if (k == DUST) lift -= 880;
+        target += wide_q(target, lift + accent * 38 - (coda >> 5));
+      }
+      a->gainTarget = target * 256;
+      if (k == SUB && a->shape >= 0 && !a->off) {
+        // Read a spectral envelope at musical time and glide between knots.
+        int tick = limit(((playhead & 15)*6 + substep) - 6, 0, 84);
+        int row = tick/12, frac = tick%12;
+        const int8_t (*lo)[4] = bassShape[a->shape][row];
+        const int8_t (*hi)[4] = bassShape[a->shape][row < 7 ? row+1 : row];
+        // Reconstruct the measured phase relationships of the upper harmonics.
+        // Leave the sub in the centre and move only the quiet upper bands.
+        static const int scale[7] FM1_AUDIO_DATA = {135, 125, 111, 108, 108, 102, 98};
+        for (int h = 0; h < 7; h++) {
+          for (int c = 0; c < 4; c++) {
+            int target = (lo[h][c]*12 + (hi[h][c]-lo[h][c])*frac) * (c < 2 ? scale[h] : 43) / 12;
+            int16_t *amp = &a->partial[h][c];
+            *amp = age ? *amp + (target - *amp) / 18 : target;
+          }
+        }
+      }
+      continue;
+    }
     int detune = (k == SUB ? 0 : drift * 3);
     a->inc = hz(a->pitch);
-    int wobble = wave(0, wow * 3u + j * 957734821u) * drift / 14100;
+    int wobble = wave(SINE, wow * 3u + j * 957734821u) * drift / 14100;
     int scoop = k == FELT && age < 34 ? (age - 34) * 13 : 0;
     int mod = bend / 3 + wobble * 2 / 3 - detune / 2 + scoop / 3;
     if (k == VEIL)
@@ -305,6 +579,100 @@ static AUDIO void control(void) {
       a->peak = 0;
   }
 }
+// Mix one voice at a time between envelope updates. Oscillator phases,
+// gain interpolation, dry paths and all seven bass partials run at audio rate.
+static AUDIO __attribute__((noinline)) void distant_block(void) {
+  for (int i = 0; i < VOICE_FRAMES; ++i)
+    frames[i] = (MixFrame){0};
+  for (int j = 0; j < POLY; ++j) {
+    Voice *a = &v[j];
+    if (!a->peak) continue;
+    int k = a->kind, pitch = a->pitch;
+    uint32_t p = a->ph, p2 = a->ph2;
+    uint32_t delta = a->delta, detuned = delta + a->glide;
+    int gainNow = a->smoothGain, goal = a->gainTarget;
+    if (k == SUB) {
+      for (int i = 0; i < VOICE_FRAMES; ++i) {
+        gainNow += (goal - gainNow) >> 5;
+        int amt = gainNow >> 8;
+        p += delta;
+        int y = 0;
+        if (a->shape >= 0) {
+          uint32_t ph = p;
+          int edge = 0;
+          for (int h = 0; h < 7; ++h, ph += p) {
+            const int16_t *coef = a->partial[h];
+            int s = cleanWave(ph), c = cleanWave(ph + 0x40000000u);
+            y += q(s, coef[0]) + q(c, coef[1]);
+            edge += q(s, coef[2]) + q(c, coef[3]);
+          }
+          frames[i].edge += q(edge, amt);
+        } else {
+          y = cleanWave(2u*p)*2/5 - cleanWave(3u*p)/5;
+        }
+        frames[i].sub += q(y,amt);
+      }
+    } else {
+      int slow = k == VEIL || pitch >= 86;
+      int broad = slow && pitch != 69 && pitch != 64;
+      int lowKey = !slow && pitch < 72;
+      int pad = k == VEIL && pitch < 82;
+      int g2 = pitch >= 86 ? 4990 : pitch >= 82 ? 1720 : 1090 + tone * 13;
+      int g3 = pitch >= 86 ? 1700 : pitch >= 82 ? 1050 :
+               1020 + tone * 22 + air * 8 + (distance >> 5) + (shimmerGain >> 7);
+      int g56 = 314 + (haze >> 7);
+      int accent = !slow ? q(distance, limit(132 - (int)a->age, 0, 82) * (k == DUST ? 177 : 230)) : 0;
+      int dip = accent * 2 / 3;
+      uint32_t rotation = (unsigned)pitch * 1523900879u;
+      for (int i = 0; i < VOICE_FRAMES; ++i) {
+        gainNow += (goal - gainNow) >> 5;
+        int amt = gainNow >> 8;
+        p += delta;
+        p2 += detuned;
+        int body = cleanWave(p), wide = cleanWave(p2);
+        // Truncate toward zero on negative samples, as in the oscillator mix.
+        int core = broad ? 5*body + 3*wide : 7*body + wide;
+        int y = (core + (core < 0 ? 7 : 0)) >> 3;
+        int h2 = wave(FINE, 2u*p), h3 = wave(FINE, 3u*p);
+        y += q(h2,g2) + (pitch >= 82 ? -q(h3,g3) : q(h3,g3));
+        if (pad) y += q(h3, 670 + (shimmerGain >> 5));
+        y += q(wave(FINE, 4u*p), a->lift);
+        if (lowKey) y += q(wave(FINE,5u*p) - wave(FINE,6u*p), g56);
+        int z = wide_q(y,amt);
+        int sd = q(z, a->pan) + q(body-wide, q(amt,a->spread));
+        int w2 = wave(FINE,2u*p2), w3 = wave(FINE,3u*p2);
+        int halo = q(h2-w2, 215 + (haze >> 6)) + q(w3, 430 + (distance >> 6));
+        if (slow) {
+          halo += q(wave(FINE,4u*p2), 1180);
+          if (pad) sd += q(q(w3, amt), 950 + (shimmerGain >> 5));
+          if (pitch >= 86) halo += q(w2, 2170);
+        }
+        sd += q(halo, amt);
+        if (accent) {
+          sd += q(q(wave(FINE, p2 + rotation), amt), accent);
+          z -= q(z, dip);
+        }
+        if (a->centrePad) {
+          // Keep the sustained centre out of the long stereo tail.
+          frames[i].directMid += q(q(body, amt), 20200 + (distantWidth >> 4) + (distance >> 4));
+          z /= 3;
+          sd /= 3;
+        } else if (!slow) {
+          if (a->directMid) frames[i].directMid += q(z, a->directMid);
+          if (a->directSide) frames[i].directSide += q(sd, a->directSide);
+          if (a->spreadTail)
+            frames[i].directSide += q(q(wave(FINE, p2 + 0x40000000u), amt), a->spreadTail);
+        }
+        frames[i].mid += z;
+        frames[i].side += sd;
+      }
+    }
+    a->smoothGain = gainNow;
+    a->ph = p;
+    a->ph2 = p2;
+  }
+  voiceFramesReady = 1;
+}
 static AUDIO void voices(int *left, int *right, int *bass) {
   int l = 0, r = 0, b = 0, ping = 0;
 
@@ -318,10 +686,10 @@ static AUDIO void voices(int *left, int *right, int *bass) {
     if (k == SUB) {
       // Bass has a short crossfade between notes and its own mono bus.
       // No sends to the modulated early reflections, delay or reverb.
-      int z = q(q(wave(2, p), a->env), level[k]);
+      int z = q(q(wave(LOW, p), a->env), level[k]);
       if (a->pitch == 26) {
         z = z * 94 / 100;
-        z -= q(q(wave(0, p * 7u), a->env), level[k]) / 14;
+        z -= q(q(wave(SINE, p * 7u), a->env), level[k]) / 14;
       }
       b += z * 98 / 100 + q(z, limit(132 - (int)a->age, 0, 132) * 171);
       continue;
@@ -330,15 +698,15 @@ static AUDIO void voices(int *left, int *right, int *bass) {
       int transient = limit(247 - (int)a->age, 0, 247) * 4 / 5;
       // Separate stable attack from the drifting pair in the tail.
       uint32_t first = a->strike += a->inc - (a->inc >> 13);
-      int chime = wave(4, first);
+      int chime = wave(STRIKE, first);
       // Two lightly stretched, independently decaying partials make the bell.
       // The short upper mode dies before the round, sustained second partial.
       uint32_t rim = a->rim += a->inc * 2u + (a->inc >> 7);
       int excite = limit(104 - (int)a->age, 0, 104);
-      int bell = q(wave(0, rim), 120 + transient * (a->pitch == 76 ? 4
+      int bell = q(wave(SINE, rim), 120 + transient * (a->pitch == 76 ? 4
                                                     : a->accent    ? 15
                                                                    : 7)) +
-                 q(wave(0, rim * 2u), excite * (a->accent ? 23 : 11));
+                 q(wave(SINE, rim * 2u), excite * (a->accent ? 23 : 11));
       int bite = 2390 + tone * 46 + transient * (a->accent ? 11 : 9);
       if (a->pitch == 69)
         bite = bite * (chord == 55 ? 96 : 72) / 100;
@@ -350,10 +718,10 @@ static AUDIO void voices(int *left, int *right, int *bass) {
         bite = bite * 3 / 5;
       if (a->pitch == 70)
         bite = bite * 4 / 5;
-      s = (wave(0, p) * 4 + wave(0, p2) * 3 + wave(0, first) * 3) / 10 + q(chime, bite) + bell;
+      s = (wave(SINE, p) * 4 + wave(SINE, p2) * 3 + wave(SINE, first) * 3) / 10 + q(chime, bite) + bell;
       if (a->pitch >= 76) {
         if (a->pitch == 76 && (a->accent || (chord == 50 && playhead % 32 < 16)))
-          s += q(wave(0, first * 2), 340 + transient * (a->accent ? 8 : 13));
+          s += q(wave(SINE, first * 2), 340 + transient * (a->accent ? 8 : 13));
         if (a->pitch == 76)
           s = s * (a->accent ? 123 : 143) / 100;
       }
@@ -364,9 +732,9 @@ static AUDIO void voices(int *left, int *right, int *bass) {
       if (intro && a->pitch > 76)
         s = s * (playhead <= 89 ? 89 : 61) / 100;
       // Keep the hammer centre in focus while the fundamental goes into the tank.
-      int hammer = wave(0, first * 3u);
+      int hammer = wave(SINE, first * 3u);
       if (a->pitch < 68)
-        hammer = -wave(0, first * 5u);
+        hammer = -wave(SINE, first * 5u);
       int bright = a->pitch > 76    ? 1060
                    : a->accent      ? 2710
                    : a->pitch == 76 ? 1630
@@ -375,10 +743,10 @@ static AUDIO void voices(int *left, int *right, int *bass) {
                                     : 625;
       ping -= q(q(q(hammer, a->env), level[k]), q(bright, transient * 150));
     } else {
-      s = (wave(1, p) + mix(wave(0, p2), wave(3, p2), tone * 280)) / 2;
+      s = (padTone(p, 0) + mix(wave(SINE, p2), padTone(p2, 1), tone * 280)) / 2;
       if (a->pitch == 72 && !intro) {
-        s = (wave(0, p) + wave(0, p2)) * (chord == 55 ? 41 : 78) / 100 +
-            (wave(0, p * 3u) + wave(0, p2 * 3u)) / (chord == 55 ? 10 : 8);
+        s = (wave(SINE, p) + wave(SINE, p2)) * (chord == 55 ? 41 : 78) / 100 +
+            (wave(SINE, p * 3u) + wave(SINE, p2 * 3u)) / (chord == 55 ? 10 : 8);
         // Release the top C of D minor before the answering high E.
         if (chord == 50 && a->id == AUTO + VEIL)
           s = s * limit(1410 - (int)a->age, 0, 550) / 550;
@@ -394,15 +762,15 @@ static AUDIO void voices(int *left, int *right, int *bass) {
     }
     int z = q(q(s, a->env), level[k]);
     int side = q(z, a->pan);
-    side += q(q(wave(0, p) - wave(0, p2), a->env), level[k]) / 4;
+    side += q(q(wave(SINE, p) - wave(SINE, p2), a->env), level[k]) / 4;
     if (k == FELT) {
       // Only the upper partials spread to the sides of each strike.
-      int edge = wave(4, p) - wave(4, p2);
+      int edge = wave(STRIKE, p) - wave(STRIKE, p2);
       side += q(q(q(edge, 1720 + tone * 43), a->env), level[k]);
       // Let the bell open up after the initial strike. The two slightly
       // detuned partials also feed the room, leaving the hammer in the centre.
       if (a->pitch == 76 || a->pitch == 72) {
-        int ring = wave(0, p * 3u) - wave(0, p2 * 3u);
+        int ring = wave(SINE, p * 3u) - wave(SINE, p2 * 3u);
         int swell = limit((int)a->age - 15, 0, 76);
         int send = swell * (a->pitch == 76 ? 41 : 31);
         side += q(q(q(ring, send), a->env), level[k]);
@@ -439,15 +807,15 @@ static AUDIO void voices(int *left, int *right, int *bass) {
     uint32_t mid = bloomInc;
     bloomL += mid - (mid >> 9);
     bloomR += mid + (mid >> 9);
-    l += q(wave(0, bloomL), bloom);
-    r += q(wave(0, bloomR), bloom);
+    l += q(wave(SINE, bloomL), bloom);
+    r += q(wave(SINE, bloomR), bloom);
   }
   if (kick || snap || hiss) {
     int n = (int)(random32() >> 16) - 32768;
     noise1 += (n - noise1) / 2;
     noise2 += (noise1 - noise2) / 5;
     thump += 9000000u + kick * 1200u;
-    int drum = q(wave(0, thump), kick) + q(noise1 - noise2, snap) + q(n - noise1, hiss);
+    int drum = q(wave(SINE, thump), kick) + q(noise1 - noise2, snap) + q(n - noise1, hiss);
     kick -= kick ? 1 + kick / 1670 : 0;
     snap -= snap ? 1 + snap / 1170 : 0;
     hiss -= hiss ? 1 + hiss / 430 : 0;
@@ -458,7 +826,7 @@ static AUDIO void voices(int *left, int *right, int *bass) {
   static int mist[2][4], airGain;
   static uint32_t cloud[4];
   if ((ticks & 31u) == 1u) {
-    int target = running && (bank.preset || playhead < 44 * 16) ? level[VEIL] * air / 50 : 0;
+    int target = running && bank.preset != DISTANT && (bank.preset || playhead < 44 * 16) ? level[VEIL] * air / 50 : 0;
     airGain += (target - airGain) / 41;
     for (int k = 0; k < 4; k++)
       for (int c = 0; c < 2; c++) {
@@ -470,10 +838,10 @@ static AUDIO void voices(int *left, int *right, int *bass) {
     for (int k = 0; k < 4; k++) {
       uint32_t ph = cloud[k] += cloudInc[k];
       int vol = q(airGain, k == 3 ? 12300 : k == 1 ? 11200 : 15100);
-      l += q(q(wave(0, ph), mist[0][k]), vol);
-      r += q(q(wave(0, ph + 1073741824u), mist[1][k]), vol);
+      l += q(q(wave(SINE, ph), mist[0][k]), vol);
+      r += q(q(wave(SINE, ph + 1073741824u), mist[1][k]), vol);
       // Softly voiced upper modes follow the same slow movement as the pad.
-      int partial = wave(0, ph * (k == 3 ? 3u : 4u));
+      int partial = wave(SINE, ph * (k == 3 ? 3u : 4u));
       int halo = q(q(partial, mist[0][k] - mist[1][k]), q(airGain, intro ? 800 : 370));
       l += halo;
       r -= halo;
@@ -505,19 +873,38 @@ static AUDIO void voices(int *left, int *right, int *bass) {
 
 // Eight prime-length delays, an orthogonal scattering matrix, and a
 // separate tempo-synced cross delay. No allocation or floating point in ISR.
-static int16_t tank[11892], delay[2][8192];
+// Full 17-bit signed delay samples without the padding of a 32-bit array.
+// Keep the sign plane separate. All filtering uses 32/64-bit arithmetic.
+enum { EARLY_AT = 11892, DIFFUSE_AT = EARLY_AT + 2048, ROOM_SIZE = DIFFUSE_AT + 2048 };
+static uint16_t roomBits[ROOM_SIZE];
+static uint32_t roomSigns[(ROOM_SIZE + 31) / 32];
+static inline __attribute__((always_inline)) int room_read(unsigned i) {
+  unsigned sign = (roomSigns[i >> 5] >> (i & 31)) & 1;
+  return (int)roomBits[i] - (int)(sign << 16);
+}
+static inline __attribute__((always_inline)) void room_write(unsigned i, int value) {
+  unsigned mask = 1u << (i & 31);
+  roomBits[i] = (uint16_t)value;
+  roomSigns[i >> 5] = (roomSigns[i >> 5] & ~mask) | (value < 0 ? mask : 0u);
+}
+static int16_t delay[2][8192];
+static AUDIO inline int headroom(int x) { return limit(x, -59000, 59000); }
+
 static const unsigned start[8] FM1_AUDIO_DATA = {0, 953, 2070, 3319, 4692, 6203, 7902, 9781};
 static const int length[8] FM1_AUDIO_DATA = {953, 1117, 1249, 1373, 1511, 1699, 1879, 2111};
 static int pos[8], damp[8], dp, dl, dr, tap, tapPrev, fade;
 static int lp[2][3], dc[2];
 // Modulated early reflections, with fractional reads for continuous pitch.
-static int16_t early[2][1024];
+
 static int ep;
 static AUDIO int shimmer(int ch, int x, int lfo) {
-  early[ch][ep] = clip(x);
-  int posQ8 = (ch ? 558 : 417) * 256 + q(lfo, drift * 92);
+  unsigned base = EARLY_AT + ch * 1024;
+  room_write(base + ep, headroom(x));
+  int depth = bank.preset == DISTANT ? 194 + (shimmerGain >> 7) + (distance >> 7) : 92;
+  int posQ8 = (ch ? 558 : 417) * 256 + q(lfo, drift * depth);
   int index = (ep - (posQ8 >> 8)) & 1023;
-  return mix(early[ch][index], early[ch][(index - 1) & 1023], (posQ8 & 255) * 128);
+  int here = room_read(base + index);
+  return here + wide_q(room_read(base + ((index - 1) & 1023)) - here, (posQ8 & 255) * 128);
 }
 static AUDIO int smooth(int x, int *state, int c) {
   int delta = limit(x - *state, -65000, 65000);
@@ -525,31 +912,58 @@ static AUDIO int smooth(int x, int *state, int c) {
   return *state;
 }
 static AUDIO int output(int input, int ch) {
-  int f = (intro ? 7230 : 8530) + tone * 147;
+  int f = bank.preset == DISTANT ? 14500 + tone*150 + (coda >> 4) : (intro ? 7230 : 8530) + tone * 147;
   int z = smooth(input * 4 / 5, &lp[ch][0], f);
   z = smooth(z, &lp[ch][1], f);
   z = smooth(z, &lp[ch][2], f + 2400);
-  // DC blocker and a symmetric soft knee with headroom for live chords.
+  // DC blocker. The stereo peak detector follows both channel filters.
   int ac = z - (dc[ch] >> 6);
   dc[ch] += ac;
-  int x = ac < 0 ? -ac : ac;
-  if (x > 25100) {
-    int a = x - 25100;
-    x = 25100 + 7300 * a / (7300 + a);
+  return ac;
+}
+
+// A stereo-linked 64-sample lookahead keeps simultaneous attacks clean.
+// Peak groups span 32 frames. The following group ramps to the requested
+// gain before the detected peak reaches the DAC. The 96 ms release keeps
+// the bass from modulating the gain at the fundamental frequency.
+static AUDIO void master_pair(int *left, int *right) {
+  static int future[64][2];
+  static int gain = 32768 << 5, stepGain, peak, previous = 32768;
+  unsigned pos = ticks & 63u;
+  int l = future[pos][0], r = future[pos][1];
+  int x = *left, y = *right;
+  future[pos][0] = x;
+  future[pos][1] = y;
+  int a = x < 0 ? -x : x, b = y < 0 ? -y : y;
+  if (a > peak) peak = a;
+  if (b > peak) peak = b;
+  gain += stepGain;
+  *left = wide_q(l, gain >> 5);
+  *right = wide_q(r, gain >> 5);
+  if (!(ticks & 31)) {
+    const int ceiling = 28836;
+    int next = peak <= ceiling ? 32768 : (ceiling << 15) / peak;
+    int bound = next < previous ? next : previous;
+    previous = next;
+    peak = 0;
+    int change = bound - (gain >> 5);
+    stepGain = change < 0 ? change : (change + 65) / 66;
   }
-  return ac < 0 ? -x : x;
 }
 // Decorrelate the wet signal before scattering. Leave the direct notes intact.
-static int16_t diffuser[2][2][512];
+
 static int writeHead;
 static AUDIO int spread(int ch, int z) {
   static int low[2];
-  z -= smooth(z, &low[ch], 840);
+  z -= smooth(z, &low[ch], bank.preset == DISTANT ? 3270 : 840);
   for (int j = 0; j < 2; j++) {
     int t = j ? (ch ? 419 : 337) : (ch ? 163 : 113);
-    int d = diffuser[ch][j][(writeHead - t) & 511];
-    int a = d - q(clip(z), 19800);
-    diffuser[ch][j][writeHead] = clip(z + q(a, 19800));
+    if (bank.preset == DISTANT) t = j ? (ch ? 487 : 449) : (ch ? 283 : 239);
+    unsigned base = DIFFUSE_AT + (2*ch + j)*512;
+    int d = room_read(base + ((writeHead - t) & 511));
+    int diffusion = bank.preset == DISTANT ? 15400 : 19800;
+    int a = d - wide_q(headroom(z), diffusion);
+    room_write(base + writeHead, headroom(z + wide_q(a, diffusion)));
     z = a;
   }
   return z;
@@ -560,23 +974,23 @@ static AUDIO int spread(int ch, int z) {
 static AUDIO void roomAir(int *left, int *right) {
   // Symmetric Q14 high pass at 22050 Hz. Stop band to 810 Hz, pass from 2600 Hz.
   static const int16_t tapHP[10] FM1_AUDIO_DATA = {451, 300, 226, -17, -438, -997, -1614, -2174, -2566, 13658};
-  static int16_t history[2][32];
+  static int32_t history[2][32];
   static int peak, envelope, gainHP = 32768, targetHP = 32768;
   unsigned head = ticks & 31u;
   int *channel[2] = {left, right};
   gainHP += (targetHP - gainHP) / 32;
   for (int c = 0; c < 2; c++) {
-    int16_t *h = history[c];
-    h[head] = clip(*channel[c]);
+    int32_t *h = history[c];
+    h[head] = headroom(*channel[c]);
     int full = h[(head - 9) & 31u];
-    int band = full * tapHP[9];
+    int64_t sum = full * tapHP[9];
     for (unsigned j = 0; j < 9; j++)
-      band += (h[(head - j) & 31u] + h[(head + j - 18) & 31u]) * tapHP[j];
-    band >>= 14;
+      sum += (h[(head - j) & 31u] + h[(head + j - 18) & 31u]) * tapHP[j];
+    int band = (int)(sum >> 14);
     int magnitude = band < 0 ? -band : band;
     if (magnitude > peak)
       peak = magnitude;
-    *channel[c] = full + q(q(band, gainHP), parallel);
+    *channel[c] = full + wide_q(wide_q(band, gainHP), parallel);
   }
   if (!head) {
     // One update every 1.45 ms. Peak attack about 11 ms, release about 190 ms.
@@ -598,12 +1012,43 @@ static AUDIO void process(int *left, int *right) {
   if (!(ticks++ & 31))
     control();
   int l, r, b;
-  voices(&l, &r, &b);
+  int distant = bank.preset == DISTANT;
+  if (distant) {
+    unsigned i = (ticks - 1u) & (VOICE_FRAMES - 1);
+    if (!i) distant_block();
+    // A bar-aligned scene switch can land inside a control interval.
+    const MixFrame *f = &frames[i];
+    l = r = b = bassSide = frontM = frontS = 0;
+    if (voiceFramesReady) {
+      l = f->mid + f->side;
+      r = f->mid - f->side;
+      b = f->sub;
+      bassSide = f->edge;
+      frontM = f->directMid;
+      frontS = f->directSide;
+    }
+  } else {
+    voices(&l, &r, &b);
+  }
+  if (distant) {
+    // Scale before the 16-bit delay and diffusion network, then compensate
+    // only in the dry/wet mixer. This preserves headroom on stacked notes.
+    l = l / 3;
+    r = r / 3;
+  }
   int u = shimmer(0, l, shimmerL);
   int w = shimmer(1, r, shimmerR);
   ep = (ep + 1) & 1023;
-  l = (l * 3) / 4 + q(w, drift * 196);
-  r = (r * 3) / 4 + q(u, drift * 196);
+  if (distant) {
+    // Smooth, decorrelated reflections. Motion grows as the dry keys recede.
+    int depth = drift * (92 + (shimmerGain >> 8) + (distance >> 10));
+    int wash = wide_q(u - w, depth);
+    l = (l * 3) / 4 + wash;
+    r = (r * 3) / 4 - wash;
+  } else {
+    l = (l * 3) / 4 + q(w, drift * 196);
+    r = (r * 3) / 4 + q(u, drift * 196);
+  }
   int di = (dp - tap) & 8191;
   int el = delay[0][di], er = delay[1][di];
   if (fade) {
@@ -620,29 +1065,49 @@ static AUDIO void process(int *left, int *right) {
     lastL = l;
     lastR = r;
   } else {
-    delay[0][dp] = clip((lastL + l) / 2 + q(dr, echo * 292));
-    delay[1][dp] = clip((lastR + r) / 2 + q(dl, echo * 292));
+    delay[0][dp] = clip((lastL + l) / 2 + q(dr, echo * (bank.preset == DISTANT ? 155 : 292)));
+    delay[1][dp] = clip((lastR + r) / 2 + q(dl, echo * (bank.preset == DISTANT ? 155 : 292)));
     dp = (dp + 1) & 8191;
   }
-  l += q(dr, echo * 254);
-  r += q(dl, echo * 254);
+  int send = distant ? echo * (322 - (distance >> 9)) : echo * 254;
+  if (distant && roomEntry) send -= q(send, roomEntry);
+  l += q(dr, send);
+  r += q(dl, send);
   int sl = spread(0, l), sr = spread(1, r);
   writeHead = (writeHead + 1) & 511;
   int d[8];
+  static int flutterNoise[8], scatter[8], excursion[8];
   // Modulate alternate FDN lines by a few samples to diffuse pitched reflections.
   for (int j = 0; j < 8; j++) {
-    int read = tank[start[j] + pos[j]];
-    if ((j & 1) && !hold && drift) {
+    int read = room_read(start[j] + pos[j]);
+    if (distant && !hold && drift) {
+      // Smooth independent, aperiodic motion in the late reflections.
+      // Centre the modulation around a fixed tap to avoid pitch ramps.
+      if ((ticks & 31u) == 1) {
+        flutterNoise[j] += (breeze() - flutterNoise[j]) / 6;
+        scatter[j] += (flutterNoise[j] - scatter[j]) / 4;
+      }
+      excursion[j] += (scatter[j] - excursion[j]) >> 6;
+      int motion = excursion[j] + fdnWave[j / 2] / 6;
+      int frac = 1536 + limit((motion * drift * (28 + (haze >> 11) - (coda >> 11))) >> 14, -1510, 1510);
+      int ix = pos[j] + (frac >> 8);
+      if (ix >= length[j]) ix -= length[j];
+      int next = ix+1 == length[j] ? 0 : ix+1;
+      int at = room_read(start[j] + ix);
+      read = at + wide_q(room_read(start[j] + next) - at, (frac & 255) << 7);
+    } else if ((j & 1) && !hold && drift) {
       int frac = (fdnWave[j / 2] + 32768) * drift / 1600;
       int ix = pos[j] + (frac >> 8);
       if (ix >= length[j])
         ix -= length[j];
       int next = ix + 1 == length[j] ? 0 : ix + 1;
-      read = mix(tank[start[j] + ix], tank[start[j] + next], (frac & 255) << 7);
+      int at = room_read(start[j] + ix);
+      read = at + wide_q(room_read(start[j] + next) - at, (frac & 255) << 7);
     }
-    d[j] = smooth(read, &damp[j], hold ? 31300 : (intro ? 15000 : 13400) + tone * 86);
+    d[j] = smooth(read, &damp[j], hold ? 31300 : distant ? 18300 + tone * 86 : (intro ? 15000 : 13400) + tone * 86);
   }
   int wl = (d[0] - d[2] + d[4] - d[6]) / 2, wr2 = (d[1] - d[3] + d[5] - d[7]) / 2;
+  int earlyL = d[1]-d[6], earlyR = d[2]+d[7];
   for (int h = 1; h <= 4; h *= 2)
     for (int j = 0; j < 8; j += 2 * h)
       for (int i = j; i < j + h; i++) {
@@ -650,34 +1115,120 @@ static AUDIO void process(int *left, int *right) {
         d[i] = x + y;
         d[i + h] = x - y;
       }
-  int feedback = hold ? 11576 : 10030 + room * 14;
+  if (distant) {
+    // Smooth spectral motion across the existing reflections. Each channel
+    // receives a different, slowly changing combination of delay lines.
+    static int roomMotion[2], cross[2];
+    for (int j = 0; j < 2; j++) {
+      if ((ticks & 31u) == 1) roomMotion[j] += (breeze() - roomMotion[j]) / 8;
+      cross[j] += (roomMotion[j] - cross[j]) >> 6;
+    }
+    int depth = drift * (76 + (bloomDepth >> 7) + (shimmerGain >> 6) + (distance >> 6));
+    wl += wide_q(earlyL, wide_q(cross[0], depth));
+    wr2 += wide_q(earlyR, wide_q(cross[1], depth));
+  }
+  int feedback = hold ? 11576 : distant ? 10270 + room * 12 + (haze >> 8) - (coda >> 7) : 10030 + room * 14;
   for (int j = 0; j < 8; j++) {
     int in = hold ? 0 : (j & 1 ? sr : sl) / 2;
-    int z = ((d[j] / 2 * feedback) >> 14) + (j == 1 || j == 2 || j == 4 || j == 7 ? -in : in);
-    tank[start[j] + pos[j]] = clip(z);
+    int z = ((int)(((int64_t)(d[j] / 2) * feedback) >> 14)) + (j == 1 || j == 2 || j == 4 || j == 7 ? -in : in);
+    room_write(start[j] + pos[j], headroom(z));
     if (++pos[j] == length[j])
       pos[j] = 0;
   }
-  roomAir(&wl, &wr2);
-  // Align the direct path to the linear-phase return at the final sum.
-  // Keep the 9-sample delay outside both feedback loops.
   static int direct[3][16];
   unsigned put = ticks & 15u, get = (ticks - 9u) & 15u;
   direct[0][put] = l;
   direct[1][put] = r;
   direct[2][put] = b;
-  l = direct[0][get];
-  r = direct[1][get];
-  b = direct[2][get];
-  l = q(limit(l, -65000, 65000), 32767 - room * (intro ? 205 : 166)) +
-      q(clip(wl), room * (intro ? 339 : 347));
-  r = q(limit(r, -65000, 65000), 32767 - room * (intro ? 205 : 166)) +
-      q(clip(wr2), room * (intro ? 339 : 347));
+  if (distant) {
+    int dry = 28100 - room*74 - distance/3;
+    int wet = room * (240 + bloomDepth/748 + distance/647);
+    if (roomEntry) wet -= q(wet, roomEntry);
+    // A faint opposite-channel reflection arrives 8 ms after the wet field.
+    static int16_t reflections[177];
+    static unsigned cursor, lastTap, priming;
+    if (ticks - lastTap != 1) priming = 177;
+    lastTap = ticks;
+    if (priming) --priming;
+    else wr2 -= reflections[cursor];
+    reflections[cursor] = (int16_t)wide_q(limit(wl,-59000,59000), 6250);
+    if (++cursor == 177) cursor = 0;
+    l = (q(limit(l, -60000, 60000), dry) + wide_q(headroom(wl), wet))*3 + frontM + frontS;
+    r = (q(limit(r, -60000, 60000), dry) + wide_q(headroom(wr2), wet))*3 + frontM - frontS;
+  } else {
+    roomAir(&wl, &wr2);
+    // Align the direct path to the linear-phase return at the final sum.
+    // Keep the 9-sample delay outside both feedback loops.
+    l = direct[0][get];
+    r = direct[1][get];
+    b = direct[2][get];
+    l = q(limit(l, -65000, 65000), 32767 - room * (intro ? 205 : 166)) +
+        wide_q(headroom(wl), room * (intro ? 339 : 347));
+    r = q(limit(r, -65000, 65000), 32767 - room * (intro ? 205 : 166)) +
+        wide_q(headroom(wr2), room * (intro ? 339 : 347));
+  }
   int mid = (l + r) / 2 + b;
   int side =
       q(limit((l - r) / 2, -39000, 39000), width * (intro ? 551 - limit(playhead - 70, 0, 58) * 3 : 408));
+  if (distant) {
+    int reduce = distantWidth * 15 / 100 + distantFade + coda/36;
+    mid -= q(limit(mid-b,-56000,56000),reduce);
+    side += wide_q(side, 18100 + (bloomDepth >> 4) + (shimmerGain >> 3) - distance/9 + earlyWidth + distantFade*2);
+    // Let the first repeat move outward while keeping bass and key onsets centred.
+    unsigned after = (dp - (tap * 2 / 3)) & 8191;
+    int repeat = delay[0][after] + delay[1][after];
+    if (fade) {
+      unsigned old = (dp - (tapPrev * 2 / 3)) & 8191;
+      repeat += wide_q(delay[0][old] + delay[1][old] - repeat, fade);
+    }
+    int tail = smooth(repeat, &returnLP, 12000);
+    side += wide_q(tail, wide_q(width * 335, send) >> 1);
+    // Compensate for L/R energy in the cross-delay without panning the bass.
+    side -= wide_q(mid-b, width * (75 + (bloomDepth >> 10) - (shimmerGain >> 10)));
+    // Diffuse upper air follows the room level, not the sub or the dry lead.
+    int brightM = mid - b - smooth(mid - b, &darkM, 7230);
+    int brightS = side - smooth(side, &darkS, 6850);
+    mid -= wide_q(brightM, 3050 - (distantWidth >> 3));
+    side += wide_q(brightS, 12200 - (shimmerGain >> 3));
+    side -= wide_q(smooth(side, &bottomS, 2850), 11600 - coda / 6);
+    // With only low harmonics in the dry source, the return needs a small
+    // band of soft breath. Its envelope follows the summed room, across notes.
+    static int airNoise[2][7];
+    int dust[2];
+    for (int c = 0; c < 2; ++c) {
+      int *f = airNoise[c];
+      int z = smooth(breeze(), f, 16100);
+      for (int j = 1; j < 5; j++) z = smooth(z, f+j, 14300);
+      for (int j = 5; j < 7; j++) z -= smooth(z, f+j, 7100);
+      dust[c] = z;
+    }
+    int rustle = (air * (6950 + (haze >> 2) + (bloomDepth >> 2) + (shimmerGain >> 1) + (distance >> 2))) / 52;
+    int power = (wl<0?-wl:wl)+(wr2<0?-wr2:wr2);
+    detail += (power*512-detail) >> 10;
+    int breath = wide_q(detail >> 9, rustle);
+    breath = wide_q(breath, room * 490);
+    mid += wide_q(dust[0], breath);
+    side += wide_q(dust[1], wide_q(breath, width * 450));
+    side += wide_q(bassSide, width * 360);
+    // The musical compressor and peak protection have separate detectors.
+    static int peak, envelope, goal = 32768, compression = 32768 << 8;
+    // Give the sustained sub less weight in the compressor sidechain.
+    int detector = mid - b / 3;
+    int vol = (detector < 0 ? -detector : detector) + (side < 0 ? -side : side);
+    if (vol > peak) peak = vol;
+    if ((ticks & 31u) == 0) {
+      envelope += (peak - envelope) / (peak > envelope ? 5 : 93);
+      int amount = limit(envelope - 20100, 0, 31000);
+      goal = 32768 - q(amount, parallel);
+      peak = 0;
+    }
+    compression += ((goal << 8) - compression) >> 5;
+    mid = q(limit(mid, -65000, 65000), compression >> 8);
+    side = q(limit(side, -65000, 65000), compression >> 8);
+  }
   *left = output(mid + side, 0);
   *right = output(mid - side, 1);
+  master_pair(left, right);
 }
 
 static volatile int transport_request;
@@ -721,6 +1272,8 @@ static AUDIO void read_scene(void) {
                100;
       gain[t] = gain[t] * ramp / 100;
     }
+    if (queued >= 0 && (bank.preset == DISTANT || queued == DISTANT) &&
+        (playhead & 15) == 15 && substep == 5) gain[t] = 0;
     if (!gain[t])
       release(AUTO + t);
   }
@@ -739,6 +1292,21 @@ FM1_AUDIO_CODE void snow_render(int32_t *out) {
     for (unsigned j = 0; j < FM1_BLOCK_WORDS; j++)
       silence[j] = 0;
     return;
+  }
+  static unsigned previousScene;
+  if (previousScene != bank.preset) {
+    if (previousScene == DISTANT || bank.preset == DISTANT) {
+      for (int j = 0; j < POLY; j++) v[j].peak = 0;
+      distantWidth = distantFade = distance = shimmerGain = earlyWidth = bloomDepth = coda = haze = 0;
+      kick = hiss = snap = 0;
+      // The room in Distant is scaled down internally. Fade any pre-existing
+      // return across the handoff so the previous tail cannot jump in level.
+      roomEntry = meter > 2 ? 23500 : 0;
+      // Previous tone filter memories must not be replayed on re-entry.
+      darkM = darkS = bottomS = detail = returnLP = 0;
+      voiceFramesReady = 0;
+    }
+    previousScene = bank.preset;
   }
   read_scene();
   static uint32_t resetsSeen;
@@ -792,5 +1360,6 @@ FM1_AUDIO_CODE void snow_render(int32_t *out) {
   }
   for (unsigned j = 0; j < FM1_BLOCK_WORDS; j++)
     out[j] *= 256;
+  previousScene = bank.preset;
   meter = limit(peak / 128, meter * 97 / 100, 255);
 }

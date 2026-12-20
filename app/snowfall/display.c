@@ -113,6 +113,108 @@ void format_int(char *dst, int v) {
   *dst = 0;
 }
 #include "landscape.h"
+
+// Build the palette at startup. Ten bits select a colour, six store length - 1.
+static uint16_t runs[10145], palette[1024];
+static uint16_t offsets[H];
+typedef struct {
+  uint32_t lo, hi, value;
+  const uint8_t *next;
+  uint16_t probability[832];
+} SceneDecoder;
+
+static unsigned unpack_bit(SceneDecoder *d, unsigned i) {
+  unsigned p = d->probability[i];
+  uint32_t split = d->lo + ((d->hi - d->lo) >> 12) * p;
+  unsigned one = d->value <= split;
+  if (one) {
+    d->hi = split;
+    d->probability[i] += (4096 - p) >> 4;
+  } else {
+    d->lo = split + 1;
+    d->probability[i] -= p >> 4;
+  }
+  while ((d->lo >> 24) == (d->hi >> 24)) {
+    d->lo <<= 8;
+    d->hi = (d->hi << 8) | 255u;
+    d->value = (d->value << 8) | *d->next++;
+  }
+  return one;
+}
+
+static int color_step(SceneDecoder *d, unsigned ctx) {
+  unsigned len = 0;
+  while (len < 8 && unpack_bit(d, ctx + len)) len++;
+  if (!len) return 0;
+  unsigned n = 1;
+  while (--len) n = 2*n + unpack_bit(d, ctx + 8 + len);
+  return (n & 1u) ? -(int)(n / 2) - 1 : (int)(n / 2);
+}
+
+static uint16_t next_color(SceneDecoder *d, int left, int up, int diag, int right) {
+  int choices[4] = {left, up, right, diag};
+  int context = 8*(left == diag) + 4*(up == diag) + 2*(up == left) + (up == right);
+  for (int j = 0; j < 4; ++j) {
+    int i = 0;
+    while (i < j && choices[i] != choices[j]) i++;
+    if (i == j && unpack_bit(d, j*16 + context)) return choices[j];
+  }
+  // Predict green first, then use its residual in both chroma channels.
+  int pixel = 0, green = 0;
+  for (unsigned k = 0; k < 3; ++k) {
+    int shift = k == 0 ? 5 : k == 1 ? 11 : 0, mask = k ? 31 : 63;
+    int a = (left >> shift) & mask, b = (up >> shift) & mask;
+    int delta = a > b ? a-b : b-a;
+    int pred = a+b-((diag >> shift) & mask);
+    if (pred < a && pred < b) pred = a < b ? a : b;
+    if (pred > a && pred > b) pred = a > b ? a : b;
+    int err = color_step(d, 64 + k*256 + (delta < 7 ? delta : 7)*32);
+    if (!k) green = err;
+    else err += green >> 1;
+    pixel |= (pred + err) << shift;
+  }
+  return pixel;
+}
+
+// Keep each control callback short while the native audio and LCD start.
+// The workbench can decode the entire image before its first frame.
+static unsigned decodedRows;
+static void unpack_runs(void) {
+  static SceneDecoder ctx;
+  static uint16_t row[W];
+  static unsigned n;
+  if (!decodedRows) {
+    for (unsigned i = 0; i < 832; ++i) ctx.probability[i] = 2048;
+    ctx.lo = ctx.value = 0;
+    ctx.hi = 0xffffffffu;
+    ctx.next = packedRuns;
+    for (int i = 0; i < 4; i++) ctx.value = (ctx.value << 8) | *ctx.next++;
+    for (int i = 0; i < W; i++) row[i] = 0;
+    for (unsigned i = 0; i < 1024; i++) palette[i] = 0;
+    n = 0;
+  }
+  unsigned end = decodedRows + 4;
+  while (decodedRows < H && decodedRows < end) {
+    unsigned y = decodedRows++;
+    int left = 0, diag = 0;
+    offsets[y] = n;
+    for (int x = 0; x < W; ++x) {
+      int up = row[x], right = row[x + 1 < W ? x + 1 : x];
+      uint16_t c = next_color(&ctx, left, up, diag, right);
+      if (x && c == left && runs[n-1] < (63u << 10)) {
+        runs[n-1] += 1024;
+      } else {
+        unsigned index = (c * 2654435761u) >> 22;
+        while (c && (!index || (palette[index] && palette[index] != c))) index = (index + 1) & 1023;
+        palette[index] = c;
+        runs[n++] = index;
+      }
+      row[x] = left = c;
+      diag = up;
+    }
+  }
+}
+
 static uint16_t tint(uint16_t a, uint16_t b, int k) {
   int t = limit(k, 0, 256);
   int r = ((a >> 11) * (256 - t) + (b >> 11) * t) >> 8;
@@ -120,19 +222,56 @@ static uint16_t tint(uint16_t a, uint16_t b, int k) {
   int z = ((a & 31) * (256 - t) + (b & 31) * t) >> 8;
   return (uint16_t)((r << 11) | (g << 5) | z);
 }
+// Reuse the landscape runs. Shift the blue shadows towards violet once per
+// run, leaving the highlights alone. No second framebuffer or bitmap.
+static uint16_t twilight(uint16_t c) {
+  int r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+  int blue = b > r ? b - r : 0;
+  return (uint16_t)(((r + blue / 2) << 11) | ((g * 3 / 4 + r / 2) << 5 & 0x7e0) | b);
+}
+static void orbit(uint32_t t) {
+  if (startY >= TOP + 70 || startY + 16 <= TOP)
+    return;
+  // Tilt the orbit. Its far half passes behind the moon.
+  for (int i = 0; i < 256; i++) {
+    uint32_t angle = (uint32_t)i << 24;
+    int x = sine(angle) * 35 / 32768;
+    int y = sine(angle + 0x40000000u) * 7 / 32768 - x / 3;
+    if (i >= 64 && i < 192 && x * x + y * y <= 254)
+      continue;
+    pixel(MOON + x, TOP + 35 + y, RGB(171, 130, 195));
+    pixel(MOON + x, TOP + 36 + y, RGB(255, 202, 177));
+  }
+  for (unsigned j = 0; j < 20; j++) {
+    int x = 6 + (j * 73u) % 228, y = 5 + (j * 39u) % 47;
+    if (y >= crest[x] || (x > MOON - 37 && x < MOON + 37))
+      continue;
+    int glow = sine(t * 950000u + j * 1865620173u);
+    pixel(x, TOP + y, tint(FOG, WHITE, 128 + glow / 256));
+    if (glow > 30400) {
+      line(x - 1, TOP + y, x + 1, TOP + y, GOLD);
+      line(x, TOP + y - 2, x, TOP + y + 2, WHITE);
+    }
+  }
+  int travel = (t % 10500u) / 17u;
+  for (int i = 0; i < 25 && travel < 143; i++) {
+    int x = 118 - travel + i, y = 3 + (travel - i) / 3;
+    if ((unsigned)x < W && y >= 0 && y < crest[x] && (unsigned)(TOP + y - startY) < 16)
+      pixel(x, TOP + y, tint(band[TOP + y - startY][x], GOLD, 256 - 10 * i));
+  }
+}
 static void lights(uint32_t t) {
+  int distant = bank.preset == DISTANT;
   for (int i = 0; i < 16; i++) {
     int y = startY + i - TOP;
     if ((unsigned)y < H) {
-      const uint8_t *run = &runs[offsets[y]];
+      const uint16_t *run = &runs[offsets[y]];
       for (int x = 0; x < W;) {
-        int count = *run++, index = *run++;
-        uint16_t c;
-        if (index == 255) {
-          c = (run[0] << 8) | run[1];
-          run += 2;
-        } else
-          c = palette[index];
+        unsigned item = *run++;
+        int count = (item >> 10) + 1;
+        uint16_t c = palette[item & 1023];
+        if (distant)
+          c = twilight(c);
         while (count--)
           band[i][x++] = c;
       }
@@ -140,7 +279,7 @@ static void lights(uint32_t t) {
   }
   int strength = meter;
   uint32_t phase = t * 290000u;
-  for (int x = 0; startY < TOP + 39 && x < 144; x++) {
+  for (int x = 0; !distant && startY < TOP + 39 && x < 144; x++) {
     int y = 19 + sine(phase + x * 24300000u) / 3730 + sine(phase * 2u + x * 46000000u) / 7300;
     int a = (144 - x) * (85 + strength / 3) / 144;
     int h = 6 + ((x * 31 + x * x * 7) % 7) + strength / 20;
@@ -155,7 +294,7 @@ static void lights(uint32_t t) {
   for (int j = 0; j < 29; j++) {
     int y = SEA + 2 + j, center = MOON + sine(phase * 3u + j * 237000000u) / 7600;
     int half = 1 + ((j * 23 + (int)(t / 180)) % 6) + strength / 32;
-    uint16_t c = tint(RGB(81, 148, 174), RGB(255, 250, 220),
+    uint16_t c = tint(distant ? RGB(142, 95, 169) : RGB(81, 148, 174), RGB(255, 250, 220),
                       limit(215 - j * 6 + sine(phase * 6u + j * 469000000u) / 450, 0, 255));
     line(center - half, TOP + y, center + half, TOP + y, c);
   }
@@ -164,6 +303,10 @@ static void lights(uint32_t t) {
   if (!frozen)
     snowTime += t - prev;
   prev = t;
+  if (distant) {
+    orbit(snowTime);
+    return;
+  }
   for (unsigned j = 0; j < 91; j++) {
     unsigned layer = j % 3;
     int x = (int)((j * 307u + j * j * 113u + (snowTime / (105u - layer * 20u))) % 260u) - 10;
@@ -191,7 +334,13 @@ static void flake(int x, int y) {
     line(x + 6 * s, y - 1, x + 6 * s, y + 1, ICE);
   }
 }
-void displayInit(void) { fm1_control_request(); }
+void displayInit(void) {
+  decodedRows = 0;
+#ifdef FM1_OPEN_WEB
+  while (decodedRows < H) unpack_runs();
+#endif
+  fm1_control_request();
+}
 static void quick_panel(int fx) {
   text(9, 176, fx ? "FX" : "MIX", ICE, 0);
   text(65, 176, fx ? "ROOM" : "MUTE 1-4", FOG, 0);
@@ -201,7 +350,7 @@ static void quick_panel(int fx) {
     int x = 9 + k * 56, p = knob_index(k);
     int value = *setting(bank.preset, p);
     int muted = !fx && (scene.mute & (1 << k));
-    text(x, 196, params[p], muted ? CORAL : WHITE, 0);
+    text(x, 196, knob_label(p), muted ? CORAL : WHITE, 0);
     if (muted)
       text(x, 214, "MUTE", CORAL, 0);
     else
@@ -244,14 +393,14 @@ static void compose(uint32_t now) {
   }
   int mute = (a->mute >> track) & 1;
   num(10, 176, track + 1, ICE);
-  text(26, 176, tracks[track], mute ? FOG : WHITE, 0);
+  text(26, 176, track_label(track), mute ? FOG : WHITE, 0);
   if (mute)
     text(68, 176, "MUTE", CORAL, 0);
   else if (a->arp)
-    text(68, 176, "ARP", GOLD, 0);
+    text(68, 176, bank.preset == DISTANT ? "LOOP" : "ARP", GOLD, 0);
   text(153, 176, "Bar", FOG, 0);
   num(b >= 9 ? 185 : 193, 176, b + 1, WHITE);
-  text(201, 176, bank.preset ? "/8" : "/48", FOG, 0);
+  num(text(201, 176, "/", FOG, 0), 176, steps() / 16, FOG);
   for (int j = 0; j < 16; j++) {
     int on = !!*cell(a, track, b * 16 + j), active = running && b * 16 + j == head;
     int x = 9 + 14 * j;
@@ -261,7 +410,7 @@ static void compose(uint32_t now) {
   }
   for (int k = 0; k < 4; k++) {
     int x = 9 + 56 * k, ix = page * 4 + k;
-    text(x, 214, params[ix], FOG, 0);
+    text(x, 214, knob_label(ix), FOG, 0);
     int val = a->p[ix];
     if (ix == TUNE)
       val += 50;
@@ -280,6 +429,11 @@ static void compose(uint32_t now) {
 }
 
 void draw(uint32_t now) {
+  if (decodedRows < H) {
+    unpack_runs();
+    fm1_control_request();
+    return;
+  }
   static int next = 240;
   static uint32_t last;
   if (next == 240) {

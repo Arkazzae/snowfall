@@ -114,7 +114,7 @@ int groove_screen_preset(unsigned slot) {
   preset(slot);
   return 0;
 }
-unsigned groove_screen_preset_position(void) { return bank.preset | 768u; }
+unsigned groove_screen_preset_position(void) { return scene_position(bank.preset) | 768u; }
 int groove_screen_open(unsigned target) {
   if (target == 1) {
     grid = 1;
@@ -156,7 +156,7 @@ const char *groove_screen_web_knobs(void) {
   static char labels[4][2][16];
   for (int j = 0; j < 4; j++) {
     int p = knob_index(j);
-    memcpy(labels[j][0], params[p], strlen(params[p]) + 1);
+    memcpy(labels[j][0], knob_label(p), strlen(knob_label(p)) + 1);
     format_int(labels[j][1], *setting(bank.preset, p));
   }
   return &labels[0][0][0];
@@ -171,12 +171,12 @@ int groove_screen_web_step(unsigned step, unsigned toggle) {
   bar = i / 16;
   volatile uint8_t *slot = cell(&scene, track, i);
   if (toggle)
-    *slot = *slot ? 0 : lastNote[track];
+    *slot = *slot ? 0 : last_value(track);
   return 0;
 }
 #endif
 const char *snow_project(void) { return names[bank.preset]; }
-const char *snow_factory(unsigned i) { return i < SCENES ? names[i] : NULL; }
+const char *snow_factory(unsigned i) { return i < SCENES ? names[scene_id(i)] : NULL; }
 /* Explicit implementations for the router's optional weak hooks. */
 void groove_midi_panel_reset(void) { panic(); }
 void groove_midi_panel_track_reset(unsigned owner) {

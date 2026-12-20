@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Draw the repository artwork from the firmware's own screen.
 
-The landscape comes from app/snowfall/landscape.h and the letters from the
+The landscape comes from tools/landscape.c and the letters from the
 5x7 font in display.c, so the pictures match the FM-1 display pixel for pixel.
-Standard library only. Writes PNG and SVG files to assets/.
+Requires a C11 compiler. Writes PNG and SVG files to assets/.
 """
 
+import os
 import re
 import struct
+import subprocess
+import tempfile
 import zlib
 from pathlib import Path
 
@@ -32,29 +35,17 @@ FOG = rgb(140, 173, 201)
 WHITE = (255, 255, 255)
 
 
-def table(source, name):
-    body = re.search(name + r"\[\d*\]\s*=\s*\{(.*?)\};", source, re.S)[1]
-    return [int(x) for x in re.findall(r"-?\d+", body)]
-
-
 def landscape():
-    """Decode the run-length rows into a 240 x 148 grid of RGB tuples."""
-    source = (APP / "landscape.h").read_text()
-    palette, runs, offsets = (table(source, n) for n in ("palette", "runs", "offsets"))
-    rows = []
-    for start in offsets:
-        row, at = [], start
-        while len(row) < 240:
-            count, index = runs[at], runs[at + 1]
-            if index == 255:
-                color = expand(runs[at + 2] << 8 | runs[at + 3])
-                at += 4
-            else:
-                color = expand(palette[index])
-                at += 2
-            row += [color] * count
-        rows.append(row)
-    return rows
+    """Render the firmware backdrop and check the packed bytes used on the FM-1."""
+    with tempfile.TemporaryDirectory() as folder:
+        exe = Path(folder) / ("landscape.exe" if os.name == "nt" else "landscape")
+        source = ROOT / "tools" / "landscape.c"
+        subprocess.run([os.environ.get("CC", "cc"), "-std=c11", source, "-o", exe], check=True)
+        header = subprocess.check_output([exe], text=True)
+        if header != (APP / "landscape.h").read_text():
+            raise ValueError("Regenerate app/snowfall/landscape.h with tools/landscape.c first")
+        pixels = subprocess.check_output([exe, "--pixels"], text=True)
+    return [[expand(int(v)) for v in row.split()] for row in pixels.splitlines()]
 
 
 def font():
