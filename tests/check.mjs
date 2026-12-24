@@ -47,11 +47,36 @@ const second = flash(fresh.x)
 assert.equal(create(second).state()[18], 105)
 second[14 * 4096 + 99] ^= 1
 assert.equal(create(second).state()[18], 102)
-const foreign = flash(create().x)
-foreign[13 * 4096 + 93] = 21
-const blocked = create(foreign)
-blocked.tap(9)
-assert.deepEqual(flash(blocked.x), foreign)
+// A project saved by FM1 Open is never overwritten.
+for (const magic of ['FMP6', 'FMS5']) {
+  const foreign = flash(create().x)
+  foreign.set(new TextEncoder().encode(magic), 13 * 4096)
+  foreign.fill(0, 13 * 4096 + 8, 13 * 4096 + 20)
+  foreign[13 * 4096 + 8] = 13
+  const blocked = create(foreign)
+  blocked.tap(9)
+  assert.deepEqual(flash(blocked.x), foreign)
+}
+// Code left behind by a larger firmware doesn't block SAVE, and neither does
+// a save of our own that was cut short.
+const saves = (image) => {
+  const next = create(image)
+  next.x.sim_control(2, 1, 7)
+  const expected = next.state()[18]
+  next.tap(9)
+  const saved = flash(next.x)
+  assert.equal(create(saved).state()[18], expected)
+  assert.deepEqual(saved.slice(0, 12 * 4096), image.slice(0, 12 * 4096))
+}
+const leftover = flash(create().x)
+for (let i = 12 * 4096; i < 16 * 4096; i++) leftover[i] = (i * 167 + 13) & 255
+saves(leftover)
+saves(second)
+for (const from of [12 * 4096, 14 * 4096]) {
+  const cut = second.slice()
+  cut.fill(255, from + 1000, from + 8192)
+  saves(cut)
+}
 const live = create()
 live.render(100)
 live.x.sim_control(1, 11, 1)
