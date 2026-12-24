@@ -1403,22 +1403,46 @@ static AUDIO SMALL void read_scene(void) {
 // Last stage before the DAC, after the USB recording tap. The FM-1's output
 // stage distorts near full scale, so everything leaves 6 dB below it. The small
 // speaker can't reproduce the sub either, it only rattles: without headphones,
-// two one-pole high passes at 110 Hz take most of it out. The browser has neither problem.
+// two one-pole high passes at 55 Hz take most of it out, and 3.5 dB more below
+// 220 Hz lets the harmonics carry the bass line.
+// The headphone amplifier also breaks up when loud left and right channels swing
+// far apart, as a wide reverb does (found by ECHOFIELD, clean up to -17 dBFS).
+// So half the difference stays under -18 dBFS and the sum is never touched.
+// The one speaker gets mono. The browser has none of these problems.
 volatile int headphones;
 FM1_AUDIO_CODE void snow_output(int32_t *out) {
 #if !defined(FM1_OPEN_WEB) || defined(SNOW_OUTPUT_TEST)
-  static int32_t low[2][2];
-  static int cut = 32768;
-  int goal = headphones ? 0 : 32768;
+  enum { SIDE = 1056000 };
+  static int32_t low[2][3];
+  static int cut = 32768, open;
+  int goal = headphones ? 0 : 32768, peak = SIDE;
   // Crossfade over about 45 ms when the headphones go in or out.
   cut += limit(goal - cut, -2048, 2048);
   for (unsigned i = 0; i < FM1_BLOCK_WORDS; i++) {
     int32_t *z = low[i & 1], x = out[i] >> 1, y = x;
     for (int j = 0; j < 2; j++) {
-      z[j] += y - (z[j] >> 6); // six more bits, so silence settles on zero
-      y -= z[j] >> 6;
+      z[j] += y - (z[j] >> 7); // seven more bits, so silence settles on zero
+      y -= z[j] >> 7;
     }
+    z[2] += y - (z[2] >> 5);
+    y += z[2] >> 6;
     out[i] = limit(x + wide_q(y - x, cut), -5900000, 5900000);
+    if (i & 1) {
+      int side = (out[i - 1] - out[i]) / 2;
+      peak = side > peak ? side : -side > peak ? -side : peak;
+    }
+  }
+  // Q23. Down within 32 frames, back up over about 0.2 s.
+  goal = limit((SIDE << 8) / (peak >> 7), 0, 32768 - cut) << 8;
+  int down = goal < open, step = (goal - open) / (down ? 32 : 64 * (int)FM1_BLOCK_FRAMES);
+  for (unsigned i = 0; i < FM1_BLOCK_WORDS; i += 2) {
+    int side = (out[i] - out[i + 1]) / 2, mid = out[i + 1] + side;
+    open += step;
+    if (down && open <= goal)
+      open = goal, step = 0;
+    side = wide_q(side, open >> 8);
+    out[i] = mid + side;
+    out[i + 1] = mid - side;
   }
 #else
   (void)out;
