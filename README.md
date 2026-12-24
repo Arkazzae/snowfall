@@ -17,7 +17,7 @@ Snowfall has four tracks.
 
 In **Distant**, K1–K4 control **Keys**, **Pad**, **Bass** and **High** on the **ENV** page. Pad plays one note per key. High plays the upper melody.
 
-Turn **PRESETS** to choose one of six scenes. The hosted demo still has five, without Distant.
+Turn **PRESETS** to choose one of six scenes.
 
 | Scene | What it is |
 | --- | --- |
