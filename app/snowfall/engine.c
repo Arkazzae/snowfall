@@ -1038,8 +1038,8 @@ static AUDIO int output(int input, int ch) {
 
 // A stereo-linked 64-sample lookahead keeps simultaneous attacks clean.
 // Peak groups span 32 frames. The following group ramps to the requested
-// gain before the detected peak reaches the DAC. The 96 ms release keeps
-// the bass from modulating the gain at the fundamental frequency.
+// gain before the detected peak reaches the DAC. The 0.6 s release keeps
+// the bass and the beating of held notes from modulating the gain.
 static AUDIO void master_pair(int *left, int *right) {
   static int future[64][2];
   static int gain = 32768 << 5, stepGain, peak, previous = 32768;
@@ -1061,7 +1061,7 @@ static AUDIO void master_pair(int *left, int *right) {
     previous = next;
     peak = 0;
     int change = bound - (gain >> 5);
-    stepGain = change < 0 ? change : (change + 65) / 66;
+    stepGain = change < 0 ? change : (change + 399) / 400;
   }
 }
 // Decorrelate the wet signal before scattering. Leave the direct notes intact.
@@ -1336,8 +1336,10 @@ static AUDIO void process(int *left, int *right) {
     int vol = (detector < 0 ? -detector : detector) + (side < 0 ? -side : side);
     if (vol > peak) peak = vol;
     if ((ticks & 31u) == 0) {
-      envelope += (peak - envelope) / (peak > envelope ? 5 : 93);
-      int amount = limit(envelope - 20100, 0, 31000);
+      // About 35 ms down and 1.5 s back up. Faster, the gain follows the beating
+      // between held notes and roughens them.
+      envelope += (peak - envelope) / (peak > envelope ? 24 : 1000);
+      int amount = limit(envelope - 14000, 0, 31000);
       goal = 32768 - q(amount, parallel);
       peak = 0;
     }
@@ -1379,7 +1381,8 @@ static AUDIO SMALL void read_scene(void) {
     fade = 32768;
   }
   for (int t = 0; t < 4; t++) {
-    gain[t] = (a->mute >> t & 1) ? 0 : a->p[MIX1 + t] * 325;
+    // Distant sums more long notes. 4 dB less at the source keeps it off the limiter.
+    gain[t] = (a->mute >> t & 1) ? 0 : a->p[MIX1 + t] * (bank.preset == DISTANT ? 205 : 325);
     // Slow crescendo of the pickup, with space for the first bass attack.
     if (running && !bank.preset && playhead < 128) {
       int ramp = 22 + playhead * 46 / 128 + limit(playhead - 92, 0, 36) * 32 / 36;
