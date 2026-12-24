@@ -137,7 +137,7 @@ def audio_stays_in_ram():
                 start = int(line.split(":")[0], 16)
                 code[start], names[start] = body, name
             body.append(line)
-    root = [a for a, n in names.items() if n == "snow_render"]
+    root = [a for a, n in names.items() if n in ("snow_render", "snow_output")]
     seen, todo, bad = set(), list(root), []
     while todo:
         at = todo.pop()
@@ -150,7 +150,7 @@ def audio_stays_in_ram():
                     bad.append(f"{names[at]} -> {target}")
                 elif "call" in line and int(address, 16) in code:
                     todo.append(int(address, 16))
-    if not root or bad:
+    if len(root) != 2 or bad:
         raise SystemExit("Audio code reaches Flash: " + ", ".join(sorted(set(bad))))
     print("Audio RAM check:", len(seen), "functions", flush=True)
 
@@ -169,7 +169,9 @@ def section(name):
 
 image = b"".join(section(n) for n in ("text", "data", "ram0_data", "cache_ram_data"))
 print("Application:", len(image), "Heap:", heap, flush=True)
-if not 49152 <= heap < 524288:
+# The SDK's radio start-up takes nearly all of the heap. With 101484 bytes the
+# firmware runs, with 93100 it resets in a loop before the first sound.
+if not 101000 <= heap < 524288:
     raise SystemExit("Runtime heap out of bounds")
 (out / "image.bin").write_bytes(image)
 subprocess.run(

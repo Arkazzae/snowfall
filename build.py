@@ -64,24 +64,25 @@ def test(tree):
     subprocess.run(["pwsh", "-NoProfile", "-File", "tools/preview.ps1"], cwd=tree, check=True)
     for name in ("scenes.mjs", "check.mjs", "panel.mjs", "audio.mjs"):
         subprocess.run(["node", ROOT / "tests" / name], cwd=tree, check=True)
-    exe = tree / ("room-test.exe" if os.name == "nt" else "room-test")
-    subprocess.run(
-        [
-            os.environ.get("CC", "cc"),
-            "-std=c11",
-            "-O2",
-            "-DFM1_OPEN_WEB",
-            "-DFM1_HOST_TEST",
-            "-Isdk/include",
-            ROOT / "tests/room.c",
-            "-lm",
-            "-o",
-            exe,
-        ],
-        cwd=tree,
-        check=True,
-    )
-    subprocess.run([exe], cwd=tree, check=True)
+    for name in ("room", "output"):
+        exe = tree / (name + ("-test.exe" if os.name == "nt" else "-test"))
+        subprocess.run(
+            [
+                os.environ.get("CC", "cc"),
+                "-std=c11",
+                "-O2",
+                "-DFM1_OPEN_WEB",
+                "-DFM1_HOST_TEST",
+                "-Isdk/include",
+                ROOT / "tests" / (name + ".c"),
+                "-lm",
+                "-o",
+                exe,
+            ],
+            cwd=tree,
+            check=True,
+        )
+        subprocess.run([exe], cwd=tree, check=True)
 
 
 def main():

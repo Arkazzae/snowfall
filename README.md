@@ -69,8 +69,11 @@ In the browser, Shift-click a button to hold it. Click again to release.
 | **REC** | Records what you play onto a sixteenth-note grid |
 | **SEQ** | Step view. The 16 white keys are the 16 steps of a bar, and **OCT −/+** changes the bar. |
 | Hold **EDIT** for 0.85 s | Clears the current bar on the selected track |
-| **SAVE** | Saves the bank. Stop playback and let the reverb tail fade first. |
+| **SAVE** | Saves the bank. Stop playback and let the reverb tail fade first. **Save failed** means the last four project slots hold a project saved by FM1 Open, which Snowfall won't overwrite. |
+| **MASTER** | Volume. The output stays 6 dB below full scale, where the FM-1's amplifier distorts. On the built-in speaker the lowest bass is also cut, because the speaker can only rattle at it. Headphones and USB recording get the full bass, and the screen shows **Headphones** or **Speaker** when that changes. |
 | Hold **SEL**, press **HOME** | Shows the longest audio interrupt since boot as a percentage of one audio block (around 87 is the limit). The browser shows the overrun count instead. **Audio overload** pops up by itself whenever blocks are dropped. |
+
+Outside Distant, each key on the Veil track plays a four-note chord. Three held chords sound at once, and a fourth replaces the oldest.
 
 K1–K4 follow the page you're on:
 

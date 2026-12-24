@@ -4,6 +4,7 @@
 #include <stddef.h>
 #ifndef FM1_OPEN_WEB
 #include "fm1_device.h"
+#include "board/fm1_gpio.h"
 #endif
 
 #define VERSION 0x534E0102u
@@ -184,6 +185,23 @@ static void audio_report(void) {
   }
 #endif
   show("Overruns", (int)audioSeen.overruns);
+}
+// The headphone jack's switch pulls PB5 low. It bounces for about 150 ms.
+static void jack_check(uint32_t now) {
+#ifndef FM1_OPEN_WEB
+  static int seen;
+  static uint32_t since;
+  int in = !(FM1_PR(FM1_PB, FM1_IN) >> 5 & 1u);
+  if (in != seen) {
+    seen = in;
+    since = now;
+  } else if (in != headphones && now - since >= 200) {
+    headphones = in;
+    show(in ? "Headphones" : "Speaker", -999);
+  }
+#else
+  (void)now;
+#endif
 }
 static void live(int source, int note, int velocity) {
   int value = track == DUST && bank.preset != DISTANT ? (1 << ((note + 1) % 3)) : note;
@@ -423,5 +441,6 @@ void loop(void) {
   led_button(BTN_ARP, scene.arp);
   led_button(BTN_LFO, scene.tape);
   audio_check(now);
+  jack_check(now);
   draw(millis());
 }

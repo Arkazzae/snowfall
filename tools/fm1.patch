@@ -13,40 +13,50 @@
 +static inline __attribute__((always_inline)) int32_t limit24(int64_t value)
  {
      /* Bias signed 24-bit PCM into [0, 2^24). Unsigned arithmetic also
-@@ -20,6 +21,8 @@
+@@ -20,8 +21,12 @@
  {
      if (!output) return;
 +    snow_render(output);
      unsigned target = fm1_engine_output_level();
      if (target > 127U) target = 127U;
++    // Q14. MASTER follows a square law, so half way up is -12 dB, not -6.
++    target = target * target * 65U / 64U;
 +    unsigned previous_gain = output_gain;
      int delta = (int)target - (int)output_gain;
-     output_gain = (unsigned)((int)output_gain + (delta > 8 ? 8 : delta < -8 ? -8 : delta));
-@@ -31,9 +34,22 @@
+-    output_gain = (unsigned)((int)output_gain + (delta > 8 ? 8 : delta < -8 ? -8 : delta));
++    output_gain = (unsigned)((int)output_gain + (delta > 1024 ? 1024 : delta < -1024 ? -1024 : delta));
+ 
+     uint16_t usb_gain[2] = {0, 0};
+@@ -29,11 +34,15 @@
+     unsigned left = ((unsigned)usb_gain[0] * output_gain) >> 7;
+     unsigned right = ((unsigned)usb_gain[1] * output_gain) >> 7;
++    // Ramp both stereo channels together across the entire hardware block.
++    int ramp = (int)previous_gain * FM1_BLOCK_FRAMES;
++    int step = (int)output_gain - (int)previous_gain;
      /* Accumulate USB before clipping, then add Bluetooth.
       * Discard the block if the USB stream resets. */
-+    if (bank.preset == DISTANT && previous_gain != output_gain) {
-+        // Ramp both stereo channels together across the entire hardware block.
-+        int ramp = previous_gain * FM1_BLOCK_FRAMES;
-+        int step = (int)output_gain - (int)previous_gain;
-+        for (unsigned i = 0; i < FM1_BLOCK_WORDS; i += 2) {
-+            ramp += step;
-+            output[i] = (int32_t)(((int64_t)output[i] * ramp) >> 14);
-+            output[i+1] = (int32_t)(((int64_t)output[i+1] * ramp) >> 14);
-+        }
-+        previous_gain = 128;
-+    } else {
-+        previous_gain = output_gain;
-+    }
      for (unsigned i = 0; i < FM1_BLOCK_WORDS; ++i) {
 -        int64_t value = ((int64_t)output[i] * output_gain) >> 7;
-+        int64_t value = ((int64_t)output[i] * previous_gain) >> 7;
++        if (!(i & 1U)) ramp += step;
++        int64_t value = ((int64_t)output[i] * ramp) >> 21;
          if (usb_frames == FM1_BLOCK_FRAMES)
-             value += ((int64_t)usb_pcm[i] * ((i & 1U) ? right : left)) >> 7;
+-            value += ((int64_t)usb_pcm[i] * ((i & 1U) ? right : left)) >> 7;
 -        output[i] = usb_frames == -2 ? 0 : limit(value);
++            value += ((int64_t)usb_pcm[i] * ((i & 1U) ? right : left)) >> 14;
 +        output[i] = usb_frames == -2 ? 0 : limit24(value);
      }
      if (fm1_bluetooth_audio_read(bluetooth_pcm, FM1_BLOCK_FRAMES) == FM1_BLOCK_FRAMES) {
+@@ -41,8 +50,9 @@
+          * times at most 254 fits in 25 bits, so this stage needs no int64. */
+         for (unsigned i = 0; i < FM1_BLOCK_WORDS; ++i) {
+-            int32_t value = output[i] + (int32_t)bluetooth_pcm[i] * (int32_t)(output_gain * 2U);
++            int32_t value = output[i] + (int32_t)bluetooth_pcm[i] * (int32_t)(output_gain >> 6);
+             output[i] = value > 8388607 ? 8388607 : value < -8388608 ? -8388608 : value;
+         }
+     }
+     (void)fm1_usb_audio_write(output, FM1_BLOCK_FRAMES);
++    snow_output(output);
+ }
 --- a/app/midi_router.c
 +++ b/app/midi_router.c
 @@ -1,4 +1,5 @@

@@ -29,6 +29,7 @@ extern volatile int running, playhead, substep, frozen, meter, sounding, ready;
 extern const char *const tracks[], *const names[], *const params[];
 extern volatile int track;
 extern volatile int queued;
+extern volatile int headphones; // set by the control task, read by snow_output
 extern int page, grid, bar, rec, octave, lastNote[TRACKS];
 extern const char *notice;
 extern int noticeValue;

@@ -48,3 +48,4 @@ void setup(void);
 void loop(void);
 void preset(int index);
 void snow_render(int32_t *buffer);
+void snow_output(int32_t *buffer);
