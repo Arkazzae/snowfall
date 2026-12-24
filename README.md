@@ -2,7 +2,7 @@
 
 Custom firmware that turns the [M-VAVE FM-1](https://www.m-vave.com/product?id=fm-1) into a four-track ambient synth and sequencer: bells, chords, a sub bass and drums, with tape wobble, echo and a lot of reverb. Don't let the name fool you: it sounds warm, soft and a little nostalgic. More blanket than blizzard.
 
-**[Play it in your browser](https://snowfall-fm1-demo.vercel.app/)** · [Download firmware](https://github.com/Arkazzae/snowfall/releases/download/v0.1.0-alpha.3/Snowfall.fwsc)
+**[Play it in your browser](https://snowfall-fm1-demo.vercel.app/)** · [Download firmware](https://github.com/Arkazzae/snowfall/releases/download/v0.1.0-alpha.4/Snowfall.fwsc)
 
 ![Adjusting Air, unmuting Dust and switching to Motif on the FM-1](assets/snowfall.gif)
 
@@ -17,7 +17,7 @@ Snowfall has four tracks.
 
 In **Distant**, K1–K4 control **Keys**, **Pad**, **Bass** and **High** on the **ENV** page. Pad plays one note per key. High plays the upper melody.
 
-Turn **PRESETS** to choose one of six scenes. The alpha.3 release and hosted demo still have five. To play Distant, build the firmware from this branch.
+Turn **PRESETS** to choose one of six scenes. The hosted demo still has five, without Distant.
 
 | Scene | What it is |
 | --- | --- |
@@ -30,17 +30,17 @@ Turn **PRESETS** to choose one of six scenes. The alpha.3 release and hosted dem
 
 Dust starts muted in Snowfall, Motif and Hush. Hold **SEL** and tap the fourth white key to bring it in. The white keys are the lower row of 16.
 
-Existing banks keep their scenes and settings. Saving with this build adds Distant to the bank. Older versions cannot read the expanded bank.
+Existing banks keep their scenes and settings. Saving with alpha.4 or later adds Distant to the bank. Older versions cannot read the expanded bank.
 
 ## Install on the FM-1
 
 > [!WARNING]
-> **Experimental firmware.** Tested in emulation only. Installing Snowfall replaces your current firmware and may erase saved data.
+> **Experimental firmware.** Tried on one real FM-1, with the newer flash chip. The older chip has been tested in emulation only. Installing Snowfall replaces your current firmware and may erase saved data.
 
 Not feeling brave? The [browser version](https://snowfall-fm1-demo.vercel.app/) needs no flashing at all.
 
 1. Back up your projects, samples and sounds. Get **M-UPGRADE** and a copy of the stock FM-1 firmware from [M-VAVE](https://www.m-vave.com/product?id=fm-1).
-2. For all six scenes, use `build/Snowfall.fwsc` from the **Build from source** section below. For the five original scenes, download [Snowfall.fwsc](https://github.com/Arkazzae/snowfall/releases/download/v0.1.0-alpha.3/Snowfall.fwsc) from the [experimental release](https://github.com/Arkazzae/snowfall/releases/tag/v0.1.0-alpha.3).
+2. Download [Snowfall.fwsc](https://github.com/Arkazzae/snowfall/releases/download/v0.1.0-alpha.4/Snowfall.fwsc) from the [experimental release](https://github.com/Arkazzae/snowfall/releases/tag/v0.1.0-alpha.4).
 3. Connect the FM-1 to your computer with a USB data cable. Close other MIDI apps and open **M-UPGRADE**.
 4. Select `Snowfall.fwsc` and follow the prompts. Keep the FM-1 powered and connected until the update finishes.
 
